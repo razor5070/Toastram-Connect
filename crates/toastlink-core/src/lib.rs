@@ -437,3 +437,6 @@ mod tests {
 }
 pub mod account;
 pub mod pairing;
+
+/// Optional generic payload and checkpoint validation (no network operations).
+pub mod payload;
