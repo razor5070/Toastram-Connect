@@ -193,6 +193,7 @@ enum Kind {
 }
 
 pub struct AnnouncementRequest {
+    continuity: Uuid,
     request: RequestBuilder,
     access: Zeroizing<String>,
     kind: Kind,
@@ -212,6 +213,7 @@ impl AnnouncementRequest {
         let result = receive_bounded(self.request, 200, MAX_RESPONSE);
         AnnouncementResponse {
             binding: ConversationResponseBinding {
+                continuity: self.continuity,
                 access: self.access,
                 discovery: false,
             },
@@ -233,12 +235,16 @@ fn optional_access(access: &str, expires: Instant) -> Result<(), Error> {
 }
 
 fn finish_optional(
+    continuity: Uuid,
     access: &str,
     binding: ConversationResponseBinding,
     result: Result<Value, Error>,
 ) -> Result<Value, Error> {
-    if access.is_empty() || access != binding.access.as_str() {
+    if access.is_empty() {
         return Err(Error::LoginRequired);
+    }
+    if continuity != binding.continuity || access != binding.access.as_str() {
+        return Err(Error::StaleSession);
     }
     result
 }
@@ -300,6 +306,7 @@ impl Session {
             .bearer_auth(&*self.access)
             .json(&body);
         Ok(AnnouncementRequest {
+            continuity: self.continuity,
             request,
             access: Zeroizing::new(self.access.to_string()),
             kind,
@@ -313,7 +320,12 @@ impl Session {
                 return Err(Error::Expired);
             }
         }
-        let value = finish_optional(&self.access, response.binding, response.result)?;
+        let value = finish_optional(
+            self.continuity,
+            &self.access,
+            response.binding,
+            response.result,
+        )?;
         match response.kind {
             Kind::Poll(_) => {
                 let batch: Batch = serde_json::from_value(value).map_err(|_| Error::Protocol)?;
@@ -388,19 +400,26 @@ mod tests {
 
     #[test]
     fn optional_auth_never_invalidates_or_rotates_shared_access() {
+        let continuity = Uuid::new_v4();
         let access = Zeroizing::new("current".to_string());
         let bound = |token: &str| ConversationResponseBinding {
+            continuity,
             access: Zeroizing::new(token.to_string()),
             discovery: false,
         };
         assert!(matches!(
-            finish_optional(&access, bound("current"), Err(Error::LoginRequired)),
+            finish_optional(
+                continuity,
+                &access,
+                bound("current"),
+                Err(Error::LoginRequired)
+            ),
             Err(Error::LoginRequired)
         ));
         assert_eq!(access.as_str(), "current");
         assert!(matches!(
-            finish_optional(&access, bound("old"), Ok(json!({}))),
-            Err(Error::LoginRequired)
+            finish_optional(continuity, &access, bound("old"), Ok(json!({}))),
+            Err(Error::StaleSession)
         ));
         assert!(optional_access(&access, Instant::now() - Duration::from_secs(1)).is_err());
         assert!(optional_access(&access, Instant::now() + Duration::from_secs(10)).is_ok());

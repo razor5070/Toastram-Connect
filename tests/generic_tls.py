@@ -87,6 +87,20 @@ class Server(http.server.BaseHTTPRequestHandler):
         self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n0\r\n\r\n" if chunked else raw)
         self.close_connection = True
 
+    def delayed(self, path):
+        gate = state.get("gate")
+        if not gate or gate["path"] != path:
+            return False
+        del state["gate"]
+        gate["started"].set()
+        if not gate["release"].wait(20):
+            self.send(503, {"error": "fixture_timeout"})
+            return True
+        if gate["status"] != 200:
+            self.send(gate["status"], {"error": "invalid_token"})
+            return True
+        return False
+
     def device(self):
         return state["devices"].get(self.headers.get("Authorization", "").removeprefix("Bearer "))
 
@@ -102,8 +116,12 @@ class Server(http.server.BaseHTTPRequestHandler):
         if path == "/v1/auth/me":
             return self.send(200, {"account_id": uid(1), "device_id": dev, "username": "fixture", "scope": " ".join(SCOPES)})
         if path == BASE + "/capabilities":
+            if self.delayed(path):
+                return
             return self.send(200, {"result": CAPS}, chunked=True)
         if path == BASE + "/sync-state":
+            if self.delayed(path):
+                return
             return self.send(200, {"result": {"cursor": state["cursor"]}})
         if path == BASE + "/changes":
             return self.send(409, {"error": "resync_required"})
@@ -133,9 +151,17 @@ class Server(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"device_code": code, "user_code": "ABCD-EFGH", "verification_uri": origin + "/device", "verification_uri_complete": origin + "/device?code=ABCD-EFGH", "expires_in": 30, "interval": 1})
         if path == "/v1/auth/token":
             token = secrets.token_urlsafe(32)
-            dev = state["grants"][data["device_code"]]
+            if data.get("grant_type") == "refresh_token":
+                dev = state.setdefault("refresh_tokens", {}).pop(data["refresh_token"], None)
+                if not dev:
+                    return self.send(400, {"error": "invalid_grant"})
+                state["rotations"] = state.get("rotations", 0) + 1
+            else:
+                dev = state["grants"][data["device_code"]]
             state["devices"][token] = dev
-            return self.send(200, {"access_token": token, "refresh_token": secrets.token_urlsafe(32), "device_id": dev, "token_type": "Bearer", "expires_in": 900, "scope": " ".join(SCOPES)})
+            refresh = secrets.token_urlsafe(32)
+            state.setdefault("refresh_tokens", {})[refresh] = dev
+            return self.send(200, {"access_token": token, "refresh_token": refresh, "device_id": dev, "token_type": "Bearer", "expires_in": state.pop("next_ttl", 900), "scope": " ".join(SCOPES)})
         dev = self.device()
         if not dev:
             return self.send(401, {"error": "invalid_token"})
@@ -221,6 +247,46 @@ with tempfile.TemporaryDirectory() as tmp:
         assert deleted["deleted"] is True
         assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] is None
         op(first, "generic_changes", {"after": 999}, expected=16)
+        # Hold real HTTPS responses while another ABI call rotates/replaces
+        # the same handle's session. No timing assumptions about network ordering:
+        # the handler signals when it has authenticated the detached request.
+        for scenario, status, expected in [("refresh_success", 200, 0), ("refresh_401", 401, 17), ("replacement", 200, 17)]:
+            account(first, "authorize_scoped", device_name="concurrency fixture", scopes=SCOPES)
+            time.sleep(5.1)
+            state["next_ttl"] = 17
+            account(first, "poll")
+            op(first, "generic_capabilities")
+            action = "generic_capabilities" if scenario == "replacement" else "generic_sync_state"
+            gate = {"path": BASE + ("/capabilities" if scenario == "replacement" else "/sync-state"), "status": status, "started": threading.Event(), "release": threading.Event()}
+            state["gate"] = gate
+            outcomes = []
+            def detached():
+                try:
+                    op(first, action, expected=expected)
+                    outcomes.append("ok")
+                except BaseException as error:
+                    outcomes.append(error)
+            worker = threading.Thread(target=detached)
+            worker.start()
+            try:
+                assert gate["started"].wait(5), scenario
+                before = state.get("rotations", 0)
+                if scenario == "replacement":
+                    account(first, "restore")
+                    op(first, "generic_capabilities")
+                else:
+                    time.sleep(2.1)  # expires_in minus the SDK's 15-second margin
+                    account(first, "identity")
+                assert state["rotations"] == before + 1
+            finally:
+                gate["release"].set()
+                worker.join(5)
+            assert not worker.is_alive(), scenario
+            assert outcomes == ["ok"], (scenario, outcomes)
+            account(first, "identity")
+            assert op(first, "generic_sync_state")["cursor"] == state["cursor"]
+            assert state["rotations"] == before + 1  # stale 401 never logs out/rotates again
+        print("PASS: detached HTTPS success/401 across refresh and stale discovery across session replacement")
     finally:
         for client in clients:
             try:

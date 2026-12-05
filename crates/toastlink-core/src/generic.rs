@@ -1631,6 +1631,7 @@ mod session_tests {
             "device_authorization_endpoint":format!("{issuer}/v1/auth/device"),"token_endpoint":format!("{issuer}/v1/auth/token"),"revocation_endpoint":format!("{issuer}/v1/auth/revoke"),"user_endpoint":format!("{issuer}/v1/auth/me"),"verification_uri":format!("{issuer}/device"),"grant_types_supported":[GRANT,"refresh_token"],"scopes_supported":ALL_SCOPES})).unwrap();
         let scope = ALL_SCOPES.join(" ");
         Session {
+            continuity: uuid::Uuid::new_v4(),
             client: AccountClient {
                 client: Client::builder()
                     .https_only(true)
@@ -1660,6 +1661,7 @@ mod session_tests {
     fn verified_refresh_preserves_discovery_and_rebinds_its_token() {
         let mut current = session();
         current.announcement_epoch = 7;
+        let continuity = current.continuity;
         let mut refreshed = session();
         refreshed.access = Zeroizing::new("rotated-only".into());
         refreshed.identity.scope = ALL_SCOPES
@@ -1670,6 +1672,7 @@ mod session_tests {
             .join(" ");
         current.adopt_verified_refresh(refreshed).unwrap();
         assert_eq!(current.announcement_epoch, 7);
+        assert_eq!(current.continuity, continuity);
         assert_eq!(
             current.generic_discovery.as_ref().unwrap().1.as_str(),
             "rotated-only"
@@ -1798,19 +1801,41 @@ mod session_tests {
         ));
     }
     #[test]
+    fn old_token_discovery_cannot_replace_current_capabilities_after_refresh() {
+        let mut s = session();
+        let before = s.generic_discovery.as_ref().unwrap().0.clone();
+        for result in [Ok(json!({})), Err(Error::LoginRequired)] {
+            let binding = ConversationResponseBinding {
+                continuity: s.continuity,
+                access: Zeroizing::new("old-token".into()),
+                discovery: true,
+            };
+            assert!(matches!(
+                s.finish_conversation(binding, result),
+                Err(Error::StaleSession)
+            ));
+            let preserved = &s.generic_discovery.as_ref().unwrap().0;
+            assert_eq!(preserved.features, before.features);
+            assert_eq!(preserved.granted_scopes, before.granted_scopes);
+            assert_eq!(preserved.limits.content_page, before.limits.content_page);
+            assert_eq!(s.access.as_str(), "synthetic-only");
+        }
+    }
+    #[test]
     fn discovery_results_are_bound_and_do_not_mutate_new_credentials() {
         let mut s = session();
         *s.access = "new-token".into();
         let result = s.finish_conversation(
             ConversationResponseBinding {
+                continuity: uuid::Uuid::new_v4(),
                 access: Zeroizing::new("old-token".into()),
                 discovery: true,
             },
             Ok(json!({})),
         );
-        assert!(matches!(result, Err(Error::LoginRequired)));
+        assert!(matches!(result, Err(Error::StaleSession)));
         assert_eq!(s.access.as_str(), "new-token");
-        assert!(s.generic_discovery.is_none());
+        assert!(s.generic_discovery.is_some());
     }
     #[test]
     fn active_path_pages_reject_wrong_revision_parent_or_progress() {

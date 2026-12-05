@@ -16,7 +16,7 @@ incidents reported by the owner. Changes remain on development.
   discovery usable by subsequent requests, and stale discovery rejection.
 
 No credential replay, automatic write retry, schema relaxation or server changes
-were introduced. Detached responses still use conservative token binding.
+were introduced. Detached response handling is qualified separately below.
 
 ## Remaining reliability work
 
@@ -32,9 +32,12 @@ were introduced. Detached responses still use conservative token binding.
    of issued-but-unaccepted device tokens is not implemented.
 3. Model vault contention separately from permanent storage failure, without
    stranding a consumed grant or blocking callers indefinitely.
-4. Introduce logical session continuity for detached requests. A stale 401 must
-   never erase a successor token or spuriously require browser approval. Unknown
-   write outcomes must remain uncertain and use receipt reconciliation.
+4. Completed in the third pass: verified refresh preserves logical session
+   continuity; old-token 401s and replaced-session replies return distinct ABI
+   error 17 without clearing successor credentials or capability discovery.
+   Unknown write outcomes remain uncertain and require receipt reconciliation.
+   Timed public-ABI HTTPS tests cover refresh success, refresh 401 and a stale
+   discovery response following restore. No automatic replay was added.
 5. Review pairing redemption recovery and explicit corrupt-profile/trust recovery.
    Do not bypass trust validation or silently discard unrelated credentials.
 6. Qualify supported operating systems and toolchains, fixture expiration,

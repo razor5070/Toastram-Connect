@@ -30,6 +30,7 @@ pub enum Error {
     Conflict,
     Quota,
     ResyncRequired,
+    StaleSession,
     NoActivePersona,
     NotFound,
     Storage,
@@ -439,6 +440,7 @@ impl Drop for Stored {
 }
 
 pub struct Session {
+    continuity: uuid::Uuid,
     client: AccountClient,
     identity: Identity,
     access: Zeroizing<String>,
@@ -466,6 +468,7 @@ impl AccountClient {
     }
     fn session(&self, identity: Identity, tokens: &Tokens) -> Session {
         Session {
+            continuity: uuid::Uuid::new_v4(),
             client: self.clone(),
             identity,
             access: Zeroizing::new(tokens.access_token.clone()),
@@ -685,6 +688,7 @@ impl Session {
         {
             return Err(Error::LoginRequired);
         }
+        refreshed.continuity = self.continuity;
         refreshed.verified_visual = self.verified_visual.take();
         refreshed.generic_discovery =
             self.generic_discovery
@@ -1923,6 +1927,7 @@ impl ConversationEventRequest {
 /// One validated request, detached from the mutable session while doing I/O.
 /// No refresh, retry, or session mutation is performed by the network wait.
 pub struct ConversationRequest {
+    continuity: uuid::Uuid,
     request: RequestBuilder,
     op: ConversationOp,
     execution_id: Option<serde_json::Value>,
@@ -1938,6 +1943,7 @@ impl ConversationRequest {
         Result<serde_json::Value, Error>,
     ) {
         let ConversationRequest {
+            continuity,
             request,
             op,
             execution_id,
@@ -1965,6 +1971,7 @@ impl ConversationRequest {
         });
         (
             ConversationResponseBinding {
+                continuity,
                 access,
                 discovery: op == ConversationOp::GenericCapabilities,
             },
@@ -1973,18 +1980,26 @@ impl ConversationRequest {
     }
 }
 pub struct ConversationResponseBinding {
+    continuity: uuid::Uuid,
     access: Zeroizing<String>,
     discovery: bool,
 }
 fn finish_bound_conversation(
+    continuity: uuid::Uuid,
     access: &mut Zeroizing<String>,
     binding: ConversationResponseBinding,
     result: Result<serde_json::Value, Error>,
 ) -> Result<serde_json::Value, Error> {
-    if access.is_empty() || access.as_str() != binding.access.as_str() {
+    if access.is_empty() {
         return Err(Error::LoginRequired);
     }
+    if continuity != binding.continuity {
+        return Err(Error::StaleSession);
+    }
     if matches!(&result, Err(Error::LoginRequired)) {
+        if access.as_str() != binding.access.as_str() {
+            return Err(Error::StaleSession);
+        }
         zeroize::Zeroize::zeroize(&mut **access);
     }
     result
@@ -2073,6 +2088,7 @@ impl Session {
             self.client.client.get(url)
         };
         Ok(ConversationRequest {
+            continuity: self.continuity,
             request: request
                 .bearer_auth(&*self.access)
                 .timeout(Duration::from_secs(60)),
@@ -2098,8 +2114,8 @@ impl Session {
             access: Zeroizing::new(self.access.to_string()),
         })
     }
-    /// Never deliver a result from a replaced/revoked credential. A stale
-    /// 401 must not erase a newer token. A write with a lost result remains
+    /// Deliver results only within a verified logical session. A refreshed
+    /// credential keeps continuity; an older 401 must not erase a newer token. A write with a lost result remains
     /// uncertain; callers must reconcile, not replay blindly.
     pub fn finish_conversation(
         &mut self,
@@ -2107,8 +2123,13 @@ impl Session {
         result: Result<serde_json::Value, Error>,
     ) -> Result<serde_json::Value, Error> {
         let discovery = binding.discovery;
-        let result = finish_bound_conversation(&mut self.access, binding, result);
-        if discovery {
+        // An older discovery reply must not overwrite capabilities explicitly
+        // discovered using the successor token, even within the same session.
+        if discovery && !self.access.is_empty() && binding.access.as_str() != self.access.as_str() {
+            return Err(Error::StaleSession);
+        }
+        let result = finish_bound_conversation(self.continuity, &mut self.access, binding, result);
+        if discovery && !matches!(&result, Err(Error::StaleSession)) {
             self.generic_discovery = None;
             if let Ok(value) = &result {
                 let parsed: generic::GenericDiscovery =
@@ -2247,32 +2268,73 @@ mod account_tests {
         }
     }
     #[test]
-    fn conversation_response_binding_rejects_stale_results_and_preserves_new_token() {
+    fn conversation_response_binding_tracks_logical_session_not_token_text() {
+        let continuity = uuid::Uuid::new_v4();
         let mut current = Zeroizing::new("current".to_owned());
-        let bound = |token: &str| ConversationResponseBinding {
+        let bound = |token: &str, id| ConversationResponseBinding {
+            continuity: id,
             access: Zeroizing::new(token.to_owned()),
             discovery: false,
         };
-        assert!(matches!(
-            finish_bound_conversation(&mut current, bound("old"), Ok(json!({"revision":3}))),
-            Err(Error::LoginRequired)
-        ));
-        assert!(matches!(
-            finish_bound_conversation(&mut current, bound("old"), Err(Error::LoginRequired)),
-            Err(Error::LoginRequired)
-        ));
-        assert_eq!(current.as_str(), "current");
         assert_eq!(
-            finish_bound_conversation(&mut current, bound("current"), Ok(json!(3))).unwrap(),
-            json!(3)
+            finish_bound_conversation(
+                continuity,
+                &mut current,
+                bound("old", continuity),
+                Ok(json!({"revision":3}))
+            )
+            .unwrap(),
+            json!({"revision":3})
         );
         assert!(matches!(
-            finish_bound_conversation(&mut current, bound("current"), Err(Error::LoginRequired)),
+            finish_bound_conversation(
+                continuity,
+                &mut current,
+                bound("old", continuity),
+                Err(Error::LoginRequired)
+            ),
+            Err(Error::StaleSession)
+        ));
+        let other = uuid::Uuid::new_v4();
+        for result in [Ok(json!(3)), Err(Error::LoginRequired)] {
+            assert!(matches!(
+                finish_bound_conversation(
+                    continuity,
+                    &mut current,
+                    bound("current", other),
+                    result
+                ),
+                Err(Error::StaleSession)
+            ));
+        }
+        assert_eq!(current.as_str(), "current");
+        assert!(matches!(
+            finish_bound_conversation(
+                continuity,
+                &mut current,
+                bound("current", continuity),
+                Err(Error::Transport)
+            ),
+            Err(Error::Transport)
+        ));
+        assert_eq!(current.as_str(), "current");
+        assert!(matches!(
+            finish_bound_conversation(
+                continuity,
+                &mut current,
+                bound("current", continuity),
+                Err(Error::LoginRequired)
+            ),
             Err(Error::LoginRequired)
         ));
         assert!(current.is_empty());
         assert!(matches!(
-            finish_bound_conversation(&mut current, bound(""), Ok(json!(3))),
+            finish_bound_conversation(
+                continuity,
+                &mut current,
+                bound("", continuity),
+                Ok(json!(3))
+            ),
             Err(Error::LoginRequired)
         ));
     }

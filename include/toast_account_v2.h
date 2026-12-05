@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #define TOAST_ACCOUNT_RESYNC_REQUIRED 16
+#define TOAST_ACCOUNT_STALE_SESSION 17
 /* Windows account ABI v2. Inputs are bounded UTF-8 JSON, never NUL-terminated.
    All non-null pointers must denote valid caller-owned storage of the given size.
    On success release every returned ID exactly once. A null destination with

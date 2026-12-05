@@ -52,6 +52,7 @@ fn error(e: Error) -> i32 {
         Error::Storage => 13,
         Error::Quota => 15,
         Error::ResyncRequired => 16,
+        Error::StaleSession => 17,
         Error::Rejected(n) => 1000 + i32::from(n),
     }
 }
@@ -553,6 +554,7 @@ mod tests {
         assert_eq!(error(Error::Conflict), 10);
         assert_eq!(error(Error::Quota), 15);
         assert_eq!(error(Error::ResyncRequired), 16);
+        assert_eq!(error(Error::StaleSession), 17);
         for action in [
             "generic_capabilities",
             "generic_receipt",
