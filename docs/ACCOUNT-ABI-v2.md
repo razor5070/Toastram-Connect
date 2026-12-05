@@ -45,7 +45,26 @@ Closing the client/process loses this recovery state; it is not a crash-recovery
 record. No credentials are exposed through result JSON or logs.
 
 The OS credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service) stores a refresh record bound to issuer, trust configuration, account and device. A per-binding OS file lock serializes rotation.
-A durable marker replaces the predecessor before refresh. After an ambiguous rotation the user signs in again. No predecessor is replayed.
+A durable marker replaces the predecessor before refresh. After the complete token
+response is validated, the returned successor refresh credential and temporary
+access credential are saved together as a pending-verification record in the same
+OS credential store, bound to the prior issuer/trust/account/device/scope set.
+Only `/me` verification can activate that record. Transient verification failures
+leave it available across handle closure and process restart; the next explicit
+operation verifies it without another token redemption. After successful
+verification the pending access credential is removed from durable storage and
+the normal refresh-only record is retained.
+
+An expired pending access credential (or a backward clock adjustment) is never
+reused: only its saved successor refresh token may be rotated. Version/time bounds,
+token format, device and scope sets are checked. A terminal verification failure
+or owner/device mismatch quarantines the record and requires sign-in. Old
+refresh-only records remain readable without migration or silent scope upgrades.
+
+If the refresh response is lost, or the process crashes/secure storage fails before
+the returned successor is durably saved, the marker remains and sign-in is
+required. No predecessor is replayed. There is no guarantee of recovery across
+that response-to-storage window, and no automatic retry of writes.
 Forgetting locally cannot guarantee revocation when the server cannot be reached. Use the account portal to revoke in that case.
 
 The standalone toast_account_v2_forget_local function accepts the same origin and CA options as open and erases the bound local credential without contacting the server.

@@ -431,6 +431,43 @@ struct Stored {
     refresh: String,
     #[serde(default)]
     scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_verification: Option<PendingVerification>,
+}
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PendingVerification {
+    version: u8,
+    issued_at: u64,
+    expires_at: u64,
+    access: String,
+}
+impl Drop for PendingVerification {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.access.zeroize();
+    }
+}
+fn unix_seconds() -> Result<u64, Error> {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .map_err(|_| Error::Storage)
+}
+impl PendingVerification {
+    fn remaining(&self, now: u64) -> Result<Option<u64>, Error> {
+        if self.version != 1
+            || self.expires_at <= self.issued_at
+            || self.expires_at - self.issued_at > 86400
+        {
+            return Err(Error::Storage);
+        }
+        // A clock rollback must not extend an access token's validity.
+        if now < self.issued_at || now >= self.expires_at {
+            return Ok(None);
+        }
+        Ok(Some(self.expires_at - now))
+    }
 }
 impl Drop for Stored {
     fn drop(&mut self) {
@@ -543,9 +580,89 @@ mod platform_store {
                 device_id: identity.device_id,
                 refresh: tokens.refresh_token.clone(),
                 scope: Some(identity.scope.clone()),
+                pending_verification: None,
             };
             let bytes = Zeroizing::new(serde_json::to_string(&record).map_err(|_| Error::Storage)?);
             v.entry.set_password(&bytes).map_err(|_| Error::Storage)
+        }
+        fn persist_refresh_successor(
+            &self,
+            v: &Vault,
+            prior: &Stored,
+            tokens: &Tokens,
+        ) -> Result<Stored, Error> {
+            tokens.validate()?;
+            let scope = prior.scope.as_deref().unwrap_or("profile persona memory");
+            if tokens.device_id != prior.device_id.to_string() || !same_scopes(&tokens.scope, scope)
+            {
+                return Err(Error::LoginRequired);
+            }
+            let issued_at = unix_seconds()?;
+            let record = Stored {
+                issuer: self.binding.clone(),
+                account_id: prior.account_id,
+                device_id: prior.device_id,
+                refresh: tokens.refresh_token.clone(),
+                scope: Some(tokens.scope.clone()),
+                pending_verification: Some(PendingVerification {
+                    version: 1,
+                    issued_at,
+                    expires_at: issued_at
+                        .checked_add(tokens.expires_in)
+                        .ok_or(Error::Storage)?,
+                    access: tokens.access_token.clone(),
+                }),
+            };
+            let bytes = Zeroizing::new(serde_json::to_string(&record).map_err(|_| Error::Storage)?);
+            v.entry.set_password(&bytes).map_err(|_| Error::Storage)?;
+            Ok(record)
+        }
+        fn verify_refresh_successor(
+            &self,
+            v: &Vault,
+            record: &Stored,
+        ) -> Result<Option<Session>, Error> {
+            let pending = record.pending_verification.as_ref().ok_or(Error::Storage)?;
+            let Some(remaining) = pending.remaining(unix_seconds()?)? else {
+                return Ok(None);
+            };
+            let expires = Instant::now() + Duration::from_secs(remaining.saturating_sub(15));
+            let tokens = Tokens {
+                binding: self.binding.clone(),
+                access_token: pending.access.clone(),
+                refresh_token: record.refresh.clone(),
+                token_type: "Bearer".into(),
+                device_id: record.device_id.to_string(),
+                scope: record.scope.clone().ok_or(Error::Storage)?,
+                expires_in: remaining,
+            };
+            let identity = match self.identity(&tokens) {
+                Ok(identity)
+                    if identity.account_id == record.account_id
+                        && identity.device_id == record.device_id
+                        && same_scopes(&identity.scope, &tokens.scope) =>
+                {
+                    identity
+                }
+                Ok(_) => {
+                    v.entry
+                        .set_password("rotating")
+                        .map_err(|_| Error::Storage)?;
+                    return Err(Error::LoginRequired);
+                }
+                Err(error) => {
+                    if !IssuedLogin::retryable(error) {
+                        v.entry
+                            .set_password("rotating")
+                            .map_err(|_| Error::Storage)?;
+                    }
+                    return Err(error);
+                }
+            };
+            self.persist(v, &identity, &tokens)?;
+            let mut session = self.session(identity, &tokens);
+            session.expires = session.expires.min(expires);
+            Ok(Some(session))
         }
         pub fn accept(&self, tokens: Tokens) -> Result<Session, Error> {
             self.accept_tokens(&tokens)
@@ -591,10 +708,21 @@ mod platform_store {
             let stored: Stored = serde_json::from_str(&data).map_err(|_| Error::Storage)?;
             if stored.issuer != self.binding
                 || expected.is_some_and(|i| {
-                    i.account_id != stored.account_id || i.device_id != stored.device_id
+                    i.account_id != stored.account_id
+                        || i.device_id != stored.device_id
+                        || !same_scopes(
+                            &i.scope,
+                            stored.scope.as_deref().unwrap_or("profile persona memory"),
+                        )
                 })
             {
                 return Err(Error::LoginRequired);
+            }
+            if stored.pending_verification.is_some() {
+                if let Some(session) = self.verify_refresh_successor(&v, &stored)? {
+                    return Ok(session);
+                }
+                // Expired/clock-shifted pending access: rotate only the saved successor.
             }
             // Persist the in-flight state before transmission. A crash or lost response
             // requires a new browser approval; replaying the predecessor is unsafe.
@@ -615,18 +743,11 @@ mod platform_store {
                     }),
                 200,
             )?;
-            let identity = self.identity(&tokens)?;
-            let prior_scope = stored.scope.as_deref().unwrap_or("profile persona memory");
-            if identity.account_id != stored.account_id
-                || identity.device_id != stored.device_id
-                || !same_scopes(&identity.scope, prior_scope)
-                || expected.is_some_and(|i| !same_scopes(&i.scope, &identity.scope))
-            {
-                return Err(Error::LoginRequired);
-            }
-            self.persist(&v, &identity, &tokens)?;
-            Ok(self.session(identity, &tokens))
+            let successor = self.persist_refresh_successor(&v, &stored, &tokens)?;
+            self.verify_refresh_successor(&v, &successor)?
+                .ok_or(Error::LoginRequired)
         }
+
         pub fn forget_device(&self, identity: &Identity) -> Result<(), Error> {
             let vault = self.vault()?;
             let data = match vault.entry.get_password() {
@@ -2173,6 +2294,40 @@ impl Session {
 
 #[cfg(test)]
 mod account_tests {
+    #[test]
+    fn pending_refresh_time_bounds_fail_closed_without_extending_validity() {
+        let mut pending = PendingVerification {
+            version: 1,
+            issued_at: 100,
+            expires_at: 1000,
+            access: "synthetic".into(),
+        };
+        assert_eq!(pending.remaining(100).unwrap(), Some(900));
+        assert_eq!(pending.remaining(999).unwrap(), Some(1));
+        assert_eq!(pending.remaining(1000).unwrap(), None);
+        assert_eq!(pending.remaining(99).unwrap(), None);
+        pending.version = 2;
+        assert!(matches!(pending.remaining(100), Err(Error::Storage)));
+        pending.version = 1;
+        pending.expires_at = 100;
+        assert!(matches!(pending.remaining(100), Err(Error::Storage)));
+        pending.expires_at = 86501;
+        assert!(matches!(pending.remaining(100), Err(Error::Storage)));
+    }
+    #[test]
+    fn legacy_refresh_records_remain_readable_without_pending_verification() {
+        let record: Stored = serde_json::from_value(json!({
+            "issuer":"synthetic", "account_id":uuid::Uuid::new_v4(),
+            "device_id":uuid::Uuid::new_v4(), "refresh":"synthetic"
+        }))
+        .unwrap();
+        assert!(record.pending_verification.is_none());
+        assert!(record.scope.is_none());
+        assert!(serde_json::to_value(&record)
+            .unwrap()
+            .get("pending_verification")
+            .is_none());
+    }
     #[test]
     fn issued_login_retries_only_transient_acceptance_failures() {
         for error in [

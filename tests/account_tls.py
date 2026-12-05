@@ -584,6 +584,60 @@ with tempfile.TemporaryDirectory() as tmp:
         client = invoke(open_client, [], options)
         operation(client, "restore")
         assert old != state["refresh"]
+        # A successful rotation followed by failed /me verification keeps a
+        # secure successor journal. Retrying never consumes the predecessor again.
+        state["me_failure"] = 503
+        before = state["polls"]
+        predecessor = state["refresh"]
+        operation(client, "restore", 1503)
+        assert state["refresh"] != predecessor
+        successor = state["refresh"]
+        operation(client, "restore", 1503)
+        assert state["polls"] == before + 1 and state["refresh"] == successor
+        release(client)
+        client = invoke(open_client, [], options)
+        state.pop("me_failure")
+        # A distinct process recovers solely from the OS credential store.
+        recovery_script = r"""
+import ctypes as c, json, pathlib, sys
+lib = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
+for name in ('open', 'call'):
+    getattr(lib, 'toast_account_v2_' + name).argtypes = ([c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)] if name == 'open' else [c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)])
+lib.toast_account_v2_release.argtypes = [c.c_uint64]
+raw = sys.stdin.buffer.read()
+client, result = c.c_uint64(), c.c_uint64()
+assert lib.toast_account_v2_open(raw, len(raw), c.byref(client)) == 0
+try:
+    command = b'{"op":"restore"}'
+    assert lib.toast_account_v2_call(client.value, command, len(command), c.byref(result)) == 0
+    assert lib.toast_account_v2_release(result.value) == 0
+finally:
+    lib.toast_account_v2_release(client.value)
+"""
+        subprocess.run([sys.executable, "-c", recovery_script, str(pathlib.Path(sys.argv[1]).resolve())],
+                       input=json.dumps(options).encode(), check=True, timeout=30)
+        assert state["polls"] == before + 1 and state["refresh"] == successor
+        operation(client, "restore")  # A verified normal record rotates normally.
+
+        # Expired pending access rotates its saved successor, not its predecessor.
+        state["access_ttl"] = 1
+        state["me_failure"] = 503
+        before = state["polls"]
+        operation(client, "restore", 1503)
+        time.sleep(1.1)
+        state.pop("me_failure")
+        operation(client, "restore")
+        assert state["polls"] == before + 2
+
+        # A terminal verification rejection quarantines the journal.
+        state["me_failure"] = 401
+        before = state["polls"]
+        operation(client, "restore", 9)
+        state.pop("me_failure")
+        operation(client, "restore", 9)
+        assert state["polls"] == before + 1
+        authorize()
+        operation(client, "poll")
         # Simulate another process already consuming the stored predecessor.
         state["refresh"] = token()
         operation(client, "restore", 9)

@@ -20,9 +20,16 @@ were introduced. Detached response handling is qualified separately below.
 
 ## Remaining reliability work
 
-1. Persist an issued refresh successor in an explicit pending-verification record
-   before `/me`; recover verification without replaying its predecessor. Define
-   crash and keyring-write failure behavior and test each boundary first.
+1. Completed in the fourth pass: save an issued refresh successor plus temporary
+   access token in the OS credential store before `/me`, bound to the prior
+   identity/trust/grants. Recover verification after reopening or from a separate
+   process without another redemption. Expired pending access rotates only the
+   saved successor; terminal rejection quarantines the record. Rust tests cover
+   time bounds, clock rollback and legacy records. Disposable HTTPS tests cover
+   repeated 503s, separate-process recovery, expiry and terminal 401. Lost refresh
+   responses still leave the non-replay marker. A crash or storage failure before
+   the successor is saved still requires sign-in; storage-write faults have not
+   been injected at the OS credential-store boundary.
 2. Completed in the second pass: retain issued device-grant tokens in memory
    after transient verification/storage failure, with an acceptance deadline and
    cancellation cleanup. Public ABI TLS tests inject repeated `/me` 503s,
@@ -43,7 +50,8 @@ were introduced. Detached response handling is qualified separately below.
 6. Qualify supported operating systems and toolchains, fixture expiration,
    bounded-copy locking, documentation and remaining input-validation findings.
 
-The existing pre-transmission `rotating` marker is intentionally unchanged in
-this pass. Transport errors, HTTP 429 and HTTP 503 alone do not prove that a
-refresh token was not consumed. Removing that safeguard without a recovery
-protocol could replay a single-use credential.
+The pre-transmission `rotating` marker remains. Transport errors, HTTP 429 and
+HTTP 503 alone do not prove that a refresh token was not consumed. Recovery uses
+only a completely returned, validated and securely saved successor, never the
+predecessor. The SDK uses the unverified successor only for the `/me` check until its
+account, device and complete permissions have been confirmed.
