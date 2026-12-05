@@ -30,7 +30,7 @@ Every call takes an object with an op field. The operations and other fields are
 | delete_memory | persona_id, memory_id | boolean |
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
 
-Return codes: 0 success, 2 origin/trust policy, 3 protocol/input/handle, 4 transport/TLS, 5 pending, 6 slowdown, 7 denied, 8 expired, 9 login required, 10 revision conflict, 11 no active persona, 12 not found, 13 secure storage, 14 internal failure. Other HTTP statuses return 1000 plus the status.
+Return codes: 0 success, 2 origin/trust policy, 3 protocol/input/handle, 4 transport/TLS, 5 pending, 6 slowdown, 7 denied, 8 expired, 9 login required, 10 revision conflict, 11 no active persona, 12 not found, 13 secure storage, 14 internal failure, 15 quota exhausted, 16 generic resync required. Other HTTP statuses return 1000 plus the status.
 Display only the verification URL and user code returned by authorize. Poll on a monotonic timer, increasing the interval after slowdown. Polling too soon returns pending locally.
 The OS credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service) stores a refresh record bound to issuer, trust configuration, account and device. A per-binding OS file lock serializes rotation.
 A durable marker replaces the predecessor before refresh. After an ambiguous rotation the user signs in again. No predecessor is replayed.
@@ -41,3 +41,12 @@ The standalone toast_account_v2_forget_local function accepts the same origin an
 Published visual assets use a single 17-state atlas (2448×1440, 136 frames). The SDK validates the V2 manifest and owner-review bindings before returning metadata. The former expansion operations are rejected. Portrait downloads are bounded to 2 MiB; atlas downloads to 8 MiB. For visual_asset results only, a 12 MiB host copy ceiling accommodates the maximum base64 JSON envelope; the input limit and nonvisual operations are unchanged. Query the actual result length before allocating. The host must decode and check image dimensions and atomically apply matching persona-scoped assets.
 
 Server announcements: see [Announcement ABI v1](ANNOUNCEMENT-ABI-v1.md). The new operations use existing account ABI symbols.
+
+## Generic payloads and optional context checkpoints (V1)
+
+The additive conversation actions in [the SDK contract](GENERIC_PAYLOADS_SDK_V1.md)
+use the same `toast_account_v2_call` symbol and result ownership. Numeric error
+16 (`TOAST_ACCOUNT_RESYNC_REQUIRED`) specifically distinguishes generic bounded
+bootstrap from conflict (10) and quota (15). Existing numbers are unchanged.
+No new ABI symbols. New scopes require explicit scoped enrollment; legacy
+credentials do not gain generic content or checkpoint permission automatically.

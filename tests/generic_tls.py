@@ -1,0 +1,232 @@
+"""Revision-2 generic SDK transport qualification; synthetic HTTPS server only.
+
+The in-memory fixture is NOT a test of ToastRAM database durability or grants.
+Uses a disposable issuer/vault entry and deletes that entry in finally.
+"""
+import ctypes as c
+import copy
+import http.server
+import json
+import pathlib
+import secrets
+import socket
+import ssl
+import sys
+import tempfile
+import threading
+import time
+import uuid
+from urllib.parse import urlsplit, parse_qs
+from tls_identity import identity, pem, serialization
+
+dll = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
+u64, size = c.c_uint64, c.c_size_t
+open_client, call, copy_result, release = [getattr(dll, "toast_account_v2_" + n) for n in ("open", "call", "copy", "release")]
+open_client.argtypes = [c.c_char_p, size, c.POINTER(u64)]
+call.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
+copy_result.argtypes = [u64, c.c_void_p, size, c.POINTER(size)]
+release.argtypes = [u64]
+
+
+def invoke(fn, args, data, expected=0):
+    raw = json.dumps(data).encode()
+    result = u64(123)
+    code = fn(*args, raw, len(raw), c.byref(result))
+    assert code == expected, (data.get("action", data.get("op")), code, expected)
+    if expected:
+        assert result.value == 0
+        return None
+    return result.value
+
+
+def op(client, action, args=None, expected=0):
+    handle = invoke(call, [client], {"op": "conversation", "action": action, "args": args or {}}, expected)
+    if expected:
+        return None
+    length = size()
+    assert copy_result(handle, None, 0, c.byref(length)) == 0
+    buf = c.create_string_buffer(length.value)
+    assert copy_result(handle, buf, length.value, c.byref(length)) == 0
+    assert release(handle) == 0
+    return json.loads(buf.raw)
+
+
+def account(client, name, **fields):
+    handle = invoke(call, [client], {"op": name, **fields})
+    assert release(handle) == 0
+
+
+def uid(n):
+    return str(uuid.UUID(f"00000000-0000-4000-8000-{n:012x}"))
+
+
+SCOPES = ["profile", "persona", "conversation.read", "conversation.write", "conversation.generate", "conversation.delete", "payload.read", "payload.write", "payload.delete", "conversation.checkpoint.read", "conversation.checkpoint.write"]
+PAYLOAD = {"protocol_version": 1, "blocks": [{"kind": "core.text", "version": 1, "required": True, "data": {"text": "synthetic"}}], "extensions": {}}
+CAPS = {"capabilities": {"protocol_versions": [1], "block_types": ["core.text@1", "core.tool_call@1", "core.tool_result@1"], "checkpoint_formats": ["core.context@1"]}, "features": ["generic_messages", "application_records", "context_checkpoints", "generic_changes", "generic_write_receipts"], "limits": {"request_bytes": 9437184, "response_bytes": 9437184, "payload_bytes": 1048576, "blocks": 256, "depth": 32, "extensions": 64, "namespace_bytes": 128, "coverage_records": 4096, "content_page": 4, "metadata_page": 100}, "coverage_algorithm": "toastram.context-coverage.v1", "payload_commitment_algorithm": "toastram.salted-jcs-sha256.v1", "sync_strategy": "separate_cursor_poll_v1", "content_crypto": "server-aes256gcm-v1", "granted_scopes": SCOPES}
+BASE = "/v1/auth/conversations/generic"
+state = {"devices": {}, "grants": {}, "receipts": {}, "records": {}, "checkpoints": {}, "cursor": 0, "writes": 0, "drop_next": False}
+
+
+class Server(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def send(self, status, obj, chunked=False):
+        raw = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        if chunked:
+            self.send_header("Transfer-Encoding", "chunked")
+        else:
+            self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(f"{len(raw):x}\r\n".encode() + raw + b"\r\n0\r\n\r\n" if chunked else raw)
+        self.close_connection = True
+
+    def device(self):
+        return state["devices"].get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        q = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+        if path == "/.well-known/toastram-configuration":
+            return self.send(200, {"protocol": "toastram.account-device", "version": 1, "issuer": origin, "verification_uri": origin + "/device", "token_endpoint": origin + "/v1/auth/token", "user_endpoint": origin + "/v1/auth/me", "device_authorization_endpoint": origin + "/v1/auth/device", "revocation_endpoint": origin + "/v1/auth/revoke", "scopes_supported": SCOPES + ["memory"], "grant_types_supported": ["refresh_token", "urn:ietf:params:oauth:grant-type:device_code"]})
+        dev = self.device()
+        if not dev:
+            return self.send(401, {"error": "invalid_token"})
+        if path == "/v1/auth/me":
+            return self.send(200, {"account_id": uid(1), "device_id": dev, "username": "fixture", "scope": " ".join(SCOPES)})
+        if path == BASE + "/capabilities":
+            return self.send(200, {"result": CAPS}, chunked=True)
+        if path == BASE + "/sync-state":
+            return self.send(200, {"result": {"cursor": state["cursor"]}})
+        if path == BASE + "/changes":
+            return self.send(409, {"error": "resync_required"})
+        if path == BASE + "/receipt":
+            entry = state["receipts"].get(q["operation_id"])
+            if not entry:
+                return self.send(200, {"result": None})
+            if entry["actor"] != dev:
+                return self.send(403, {"error": "access_denied"})
+            resource = entry["resource"]
+            active = resource["active"]
+            action = entry["action"]
+            receipt = entry["response"] if active or action.endswith("delete") else None
+            return self.send(200, {"result": {"operation_id": q["operation_id"], "action": action, "account_id": uid(1), "device_id": dev, "persona_id": uid(3), "conversation_id": resource["conversation_id"], "resource_id": resource["id"], "status": "committed", "resource_state": "active" if active else "deleted", "receipt": receipt}})
+        return self.send(404, {"error": "not_found"})
+
+    def do_POST(self):
+        assert self.headers.get("Transfer-Encoding") is None
+        assert self.headers.get("Content-Length") is not None
+        data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        path = self.path
+        if path == "/v1/auth/device":
+            assert data["scopes"] == SCOPES
+            code = secrets.token_urlsafe(24)
+            dev = uid(2) if not state["grants"] else uid(20 + len(state["grants"]))
+            state["grants"][code] = dev
+            return self.send(200, {"device_code": code, "user_code": "ABCD-EFGH", "verification_uri": origin + "/device", "verification_uri_complete": origin + "/device?code=ABCD-EFGH", "expires_in": 30, "interval": 1})
+        if path == "/v1/auth/token":
+            token = secrets.token_urlsafe(32)
+            dev = state["grants"][data["device_code"]]
+            state["devices"][token] = dev
+            return self.send(200, {"access_token": token, "refresh_token": secrets.token_urlsafe(32), "device_id": dev, "token_type": "Bearer", "expires_in": 900, "scope": " ".join(SCOPES)})
+        dev = self.device()
+        if not dev:
+            return self.send(401, {"error": "invalid_token"})
+        if path == "/v1/auth/revoke":
+            return self.send(200, {"revoked": True})
+        action = {BASE + "/records/create": "record_create", BASE + "/records/delete": "record_delete", BASE + "/checkpoints/create": "checkpoint_create", BASE + "/checkpoints/delete": "checkpoint_delete"}.get(path)
+        if not action:
+            return self.send(404, {"error": "not_found"})
+        existing = state["receipts"].get(data["operation_id"])
+        if existing:
+            if existing["actor"] != dev:
+                return self.send(403, {"error": "access_denied"})
+            if existing["request"] != data or existing["action"] != action or (not existing["resource"]["active"] and not action.endswith("delete")):
+                return self.send(409, {"error": "conflict"})
+            return self.send(200, {"result": existing["response"]})
+        state["cursor"] += 1
+        state["writes"] += 1
+        key = "record_id" if action.startswith("record") else "checkpoint_id"
+        collection = state["records"] if action.startswith("record") else state["checkpoints"]
+        if action.endswith("create"):
+            resource = {"id": data[key], "active": True, "conversation_id": data.get("conversation_id")}
+            collection[data[key]] = resource
+            if key == "record_id":
+                response = {k: data[k] for k in ["record_id", "persona_id", "conversation_id", "record_type", "record_version"]}
+                response["cursor"] = state["cursor"]
+            else:
+                response = {"binding": {"operation_id": data["operation_id"], "account_id": uid(1), "device_id": dev, "persona_id": uid(3), "conversation_id": data["conversation_id"], "checkpoint_id": data[key], "coverage_commitment": data["coverage_commitment"], "payload_commitment": data["payload_commitment"]}, "committed_revision": 2}
+        else:
+            resource = collection[data[key]]
+            resource["active"] = False
+            response = {key: data[key], "cursor": state["cursor"], "deleted": True}
+        state["receipts"][data["operation_id"]] = {"actor": dev, "action": action, "request": copy.deepcopy(data), "response": response, "resource": resource}
+        if state["drop_next"]:
+            state["drop_next"] = False
+            self.close_connection = True
+            self.connection.shutdown(socket.SHUT_RDWR)
+            return
+        return self.send(200, {"result": response})
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = pathlib.Path(tmp)
+    ca = identity("Generic test CA")
+    key, cert = identity("Generic test server", ca)
+    (root / "cert").write_bytes(cert.public_bytes(pem))
+    (root / "key").write_bytes(key.private_bytes(pem, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.load_cert_chain(root / "cert", root / "key")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
+    server.socket = tls.wrap_socket(server.socket, server_side=True)
+    origin = f"https://127.0.0.1:{server.server_port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    clients = []
+    try:
+        for _ in range(2):
+            client = invoke(open_client, [], {"origin": origin, "ca_pem": ca[1].public_bytes(pem).decode()})
+            clients.append(client)
+            account(client, "authorize_scoped", device_name="generic fixture", scopes=SCOPES)
+            time.sleep(5.1)
+            account(client, "poll")
+            op(client, "generic_sync_state", expected=3)  # discovery is explicit
+            assert op(client, "generic_capabilities") == CAPS
+        first, second = clients
+        request = {"operation_id": uid(6), "record_id": uid(8), "persona_id": uid(3), "conversation_id": None, "record_type": "example.plugin", "record_version": 1, "payload": PAYLOAD}
+        state["drop_next"] = True
+        op(first, "record_create", request, expected=4)
+        assert state["writes"] == 1  # never automatically replay uncertain writes
+        status = op(first, "generic_receipt", {"operation_id": uid(6)})
+        assert status["status"] == "committed" and status["resource_state"] == "active"
+        assert op(first, "record_create", request) == status["receipt"]
+        assert state["writes"] == 1
+        op(second, "generic_receipt", {"operation_id": uid(6)}, expected=7)
+        deletion = {"operation_id": uid(9), "record_id": uid(8), "confirm": "DELETE"}
+        result = op(first, "record_delete", deletion)
+        assert op(first, "record_delete", deletion) == result
+        assert op(first, "generic_receipt", {"operation_id": uid(6)})["receipt"] is None
+        op(first, "record_create", request, expected=10)
+        checkpoint = {"operation_id": uid(10), "conversation_id": uid(4), "checkpoint_id": uid(5), "source_revision": 2, "source_head_id": uid(7), "coverage": [{"message_id": uid(7), "sequence": 1, "record_version": 1}], "coverage_commitment": "5747884bc3ffabcb941ec8fd0b194f0cb200e576957703d82ccd567260d704b7", "dependencies": [], "format": "core.context@1", "payload": PAYLOAD, "payload_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "payload_commitment": "5dcb3850a6bb1a2430b664efdb46adb224dd2b4bff749fb1869b751d2d2a24ca"}
+        ack = op(first, "checkpoint_create", checkpoint)
+        assert ack["binding"]["device_id"] == uid(2)
+        assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] == ack
+        deleted = op(first, "checkpoint_delete", {"operation_id": uid(11), "conversation_id": uid(4), "checkpoint_id": uid(5), "confirm": "DELETE"})
+        assert deleted["deleted"] is True
+        assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] is None
+        op(first, "generic_changes", {"after": 999}, expected=16)
+    finally:
+        for client in clients:
+            try:
+                account(client, "forget_local")
+            finally:
+                release(client)
+        server.shutdown()
+        server.server_close()
+print("PASS: generic ABI over disposable HTTPS; explicit discovery, two devices, lost ACK, receipts, deletion, checkpoint binding and resync code")

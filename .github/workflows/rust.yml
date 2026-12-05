@@ -33,6 +33,7 @@ jobs:
           python -m pip install cryptography
           python tests/disposable_tls.py target/release/toastlink.exe
           python tests/account_tls.py target/release/toastlink_ffi.dll
+          python tests/generic_tls.py target/release/toastlink_ffi.dll
 
       - name: Retain tested Windows account SDK
         if: matrix.os == 'windows-latest'

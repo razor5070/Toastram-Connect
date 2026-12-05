@@ -11,7 +11,9 @@ use std::{
     },
     time::Instant,
 };
-use toastlink_core::account::{AccountClient, Actor, ConversationOp, DeviceGrant, Error, Session, VisualKind};
+use toastlink_core::account::{
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, Session, VisualKind,
+};
 use uuid::Uuid;
 
 struct State {
@@ -48,6 +50,7 @@ fn error(e: Error) -> i32 {
         Error::NotFound => 12,
         Error::Storage => 13,
         Error::Quota => 15,
+        Error::ResyncRequired => 16,
         Error::Rejected(n) => 1000 + i32::from(n),
     }
 }
@@ -98,12 +101,22 @@ enum Op {
     Authorize {
         device_name: String,
     },
-    AuthorizeScoped { device_name: String, scopes: Vec<String> },
-    Conversation { action: ConversationOp, args: serde_json::Map<String,Value> },
+    AuthorizeScoped {
+        device_name: String,
+        scopes: Vec<String>,
+    },
+    Conversation {
+        action: ConversationOp,
+        args: serde_json::Map<String, Value>,
+    },
     Poll,
     AnnouncementPoll {},
-    AnnouncementClaim { id: Uuid },
-    AnnouncementAck { id: Uuid },
+    AnnouncementClaim {
+        id: Uuid,
+    },
+    AnnouncementAck {
+        id: Uuid,
+    },
     Restore,
     Identity,
     Disconnect,
@@ -191,7 +204,10 @@ impl State {
                 self.pending = Some(grant);
                 return Ok(meta);
             }
-            Op::AuthorizeScoped { device_name, scopes } => {
+            Op::AuthorizeScoped {
+                device_name,
+                scopes,
+            } => {
                 let grant = self.client.authorize_scoped(&device_name, &scopes)?;
                 let meta = json!({"user_code":grant.user_code,"verification_url":grant.verification_url,"expires_in":grant.deadline.saturating_duration_since(Instant::now()).as_secs(),"interval":grant.interval.as_secs()});
                 self.pending = Some(grant);
@@ -225,7 +241,7 @@ impl State {
         Ok(match op {
             Op::Identity => json!(s.me()?),
             Op::AnnouncementClaim { id } => s.claim_announcement(id)?,
-            Op::Conversation { action,args } => s.conversation(action,args)?,
+            Op::Conversation { action, args } => s.conversation(action, args)?,
             Op::Disconnect => {
                 s.revoke()?;
                 self.client.forget_device(s.identity())?;
@@ -329,23 +345,37 @@ pub unsafe extern "C" fn toast_account_v2_call(
     }
     boundary(|| {
         // Only conversation requests may use the expanded history payload limit.
-        if data.is_null() || len==0 || len>9*1024*1024+4096 {return Err(Error::Protocol);}
-        let raw=unsafe { std::slice::from_raw_parts(data,len) };
-        let op:Op=serde_json::from_slice(raw).map_err(|_|Error::Protocol)?;
-        if len>1_048_576 && !matches!(&op,Op::Conversation{..}) {return Err(Error::Protocol);}
+        if data.is_null() || len == 0 || len > 9 * 1024 * 1024 + 4096 {
+            return Err(Error::Protocol);
+        }
+        let raw = unsafe { std::slice::from_raw_parts(data, len) };
+        let strict = toastlink_core::payload::parse_json_strict(raw, 9 * 1024 * 1024 + 4096)
+            .map_err(|_| Error::Protocol)?;
+        let op: Op = serde_json::from_value(strict).map_err(|_| Error::Protocol)?;
+        if len > 1_048_576 && !matches!(&op, Op::Conversation { .. }) {
+            return Err(Error::Protocol);
+        }
         let client = match OBJECTS.lock().map_err(|_| Error::Storage)?.get(&handle) {
             Some(Object::Client(c)) => c.clone(),
             _ => return Err(Error::Protocol),
         };
         let result = match op {
-            Op::Conversation { action,args } => {
-                let request={
-                    let mut state=client.lock().map_err(|_|Error::Storage)?;
-                    state.session.as_mut().ok_or(Error::LoginRequired)?.conversation_request(action,args)?
+            Op::Conversation { action, args } => {
+                let request = {
+                    let mut state = client.lock().map_err(|_| Error::Storage)?;
+                    state
+                        .session
+                        .as_mut()
+                        .ok_or(Error::LoginRequired)?
+                        .conversation_request(action, args)?
                 };
-                let (binding,result)=request.wait();
-                let mut state=client.lock().map_err(|_|Error::Storage)?;
-                state.session.as_mut().ok_or(Error::LoginRequired)?.finish_conversation(binding,result)?
+                let (binding, result) = request.wait();
+                let mut state = client.lock().map_err(|_| Error::Storage)?;
+                state
+                    .session
+                    .as_mut()
+                    .ok_or(Error::LoginRequired)?
+                    .finish_conversation(binding, result)?
             }
             Op::AnnouncementPoll {} | Op::AnnouncementAck { .. } => {
                 let request = {
@@ -359,9 +389,13 @@ pub unsafe extern "C" fn toast_account_v2_call(
                 };
                 let response = request.wait();
                 let mut state = client.lock().map_err(|_| Error::Storage)?;
-                state.session.as_mut().ok_or(Error::LoginRequired)?.finish_announcement(response)?
+                state
+                    .session
+                    .as_mut()
+                    .ok_or(Error::LoginRequired)?
+                    .finish_announcement(response)?
             }
-            other=>client.lock().map_err(|_| Error::Storage)?.execute(other)?,
+            other => client.lock().map_err(|_| Error::Storage)?.execute(other)?,
         };
         unsafe {
             *out = insert(Object::Bytes(
@@ -373,19 +407,36 @@ pub unsafe extern "C" fn toast_account_v2_call(
 }
 /// Long-poll one finite SSE notification without holding the account session lock.
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_conversation_events(handle:u64,after:u64,out:*mut u64)->i32 {
-    if out.is_null(){return 3;}
-    unsafe{*out=0;}
+pub unsafe extern "C" fn toast_account_v2_conversation_events(
+    handle: u64,
+    after: u64,
+    out: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return 3;
+    }
+    unsafe {
+        *out = 0;
+    }
     boundary(|| {
-        let client=match OBJECTS.lock().map_err(|_|Error::Storage)?.get(&handle) {
-            Some(Object::Client(c))=>c.clone(),_=>return Err(Error::Protocol),
+        let client = match OBJECTS.lock().map_err(|_| Error::Storage)?.get(&handle) {
+            Some(Object::Client(c)) => c.clone(),
+            _ => return Err(Error::Protocol),
         };
-        let request={
-            let mut state=client.lock().map_err(|_|Error::Storage)?;
-            state.session.as_mut().ok_or(Error::LoginRequired)?.conversation_event_request(after)?
+        let request = {
+            let mut state = client.lock().map_err(|_| Error::Storage)?;
+            state
+                .session
+                .as_mut()
+                .ok_or(Error::LoginRequired)?
+                .conversation_event_request(after)?
         };
-        let result=request.wait()?;
-        unsafe{*out=insert(Object::Bytes(serde_json::to_vec(&result).map_err(|_|Error::Protocol)?))?;}
+        let result = request.wait()?;
+        unsafe {
+            *out = insert(Object::Bytes(
+                serde_json::to_vec(&result).map_err(|_| Error::Protocol)?,
+            ))?;
+        }
         Ok(())
     })
 }
@@ -446,16 +497,49 @@ pub unsafe extern "C" fn toast_account_v2_forget_local(data: *const u8, len: usi
 #[cfg(test)]
 mod tests {
     #[test]
+    fn generic_error_numbers_are_additive_and_distinct() {
+        assert_eq!(error(Error::Conflict), 10);
+        assert_eq!(error(Error::Quota), 15);
+        assert_eq!(error(Error::ResyncRequired), 16);
+        for action in [
+            "generic_capabilities",
+            "generic_receipt",
+            "generic_sync_state",
+            "record_get",
+            "checkpoint_get",
+        ] {
+            assert!(serde_json::from_value::<Op>(
+                json!({"op":"conversation","action":action,"args":{}})
+            )
+            .is_ok());
+        }
+        let raw =
+            br#"{"op":"conversation","action":"generic_capabilities","args":{"x":{"a":1,"a":2}}}"#;
+        assert!(toastlink_core::payload::parse_json_strict(raw, 4096).is_err());
+    }
+    #[test]
     fn announcement_operations_are_strict() {
-        assert!(matches!(serde_json::from_str::<super::Op>(r#"{"op":"announcement_poll"}"#).unwrap(), super::Op::AnnouncementPoll {}));
-        assert!(serde_json::from_str::<super::Op>(r#"{"op":"announcement_poll","account_id":"forged"}"#).is_err());
+        assert!(matches!(
+            serde_json::from_str::<super::Op>(r#"{"op":"announcement_poll"}"#).unwrap(),
+            super::Op::AnnouncementPoll {}
+        ));
+        assert!(serde_json::from_str::<super::Op>(
+            r#"{"op":"announcement_poll","account_id":"forged"}"#
+        )
+        .is_err());
         assert!(serde_json::from_str::<super::Op>(r#"{"op":"announcement_ack"}"#).is_err());
     }
     #[test]
     fn conversation_abi_parses_explicit_scopes_and_allowlisted_operations() {
         assert!(serde_json::from_str::<Op>(r#"{"op":"authorize_scoped","device_name":"desktop","scopes":["profile","conversation.read"]}"#).is_ok());
-        assert!(serde_json::from_str::<Op>(r#"{"op":"conversation","action":"changes","args":{"after":0}}"#).is_ok());
-        assert!(serde_json::from_str::<Op>(r#"{"op":"conversation","action":"arbitrary_url","args":{}}"#).is_err());
+        assert!(serde_json::from_str::<Op>(
+            r#"{"op":"conversation","action":"changes","args":{"after":0}}"#
+        )
+        .is_ok());
+        assert!(serde_json::from_str::<Op>(
+            r#"{"op":"conversation","action":"arbitrary_url","args":{}}"#
+        )
+        .is_err());
     }
 
     use super::*;

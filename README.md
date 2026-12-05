@@ -207,3 +207,16 @@ existing integrations, continuity, orchestration, remote workers and controlled
 autonomy first. Implement only a demonstrated shared-service prerequisite early;
 do not make the newer application-plugin host or Settings Sync a dependency of
 all existing Desktop work. See the linked Connect review for the unified order.
+
+## Generic payloads and context-checkpoint SDK V1
+
+[SDK integration and validation](docs/GENERIC_PAYLOADS_SDK_V1.md) implements the
+revision-2 server proposal on development through the existing account JSON ABI.
+It adds explicit capability discovery, scoped rich messages/application records,
+checkpoint and historical write receipts, separate-cursor polling, strict JSON,
+RFC8785 commitments and resync code 16. Capability discovery must succeed for
+the current credential before optional operations. The SDK performs no inference,
+compaction decisions, plugin execution or automatic synchronization/retries.
+Server implementation and joint interoperability qualification are still required
+before Desktop integration. V1 retains server-side encryption; V2 key custody
+remains deferred. This work neither deploys nor changes live user data.

@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashSet},
-    fs::{self, File, OpenOptions},
+    fs::{self, OpenOptions},
     io::ErrorKind,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -45,7 +45,11 @@ fn timestamp(value: &str) -> Result<DateTime<FixedOffset>, Error> {
     DateTime::parse_from_rfc3339(value).map_err(|_| Error::Protocol)
 }
 
-fn candidates(batch: Batch, sent: Instant, received: Instant) -> Result<BTreeMap<Uuid, Candidate>, Error> {
+fn candidates(
+    batch: Batch,
+    sent: Instant,
+    received: Instant,
+) -> Result<BTreeMap<Uuid, Candidate>, Error> {
     if batch.announcements.len() > MAX_BATCH {
         return Err(Error::Protocol);
     }
@@ -72,7 +76,13 @@ fn candidates(batch: Batch, sent: Instant, received: Instant) -> Result<BTreeMap
         let remaining = (expiry - server).to_std().map_err(|_| Error::Protocol)?;
         let ttl = remaining.saturating_sub(elapsed).min(MAX_OFFER_AGE);
         if !ttl.is_zero() {
-            out.insert(notice.id, Candidate { notice, deadline: received + ttl });
+            out.insert(
+                notice.id,
+                Candidate {
+                    notice,
+                    deadline: received + ttl,
+                },
+            );
         }
     }
     Ok(out)
@@ -82,15 +92,18 @@ fn root() -> Result<PathBuf, Error> {
     #[cfg(windows)]
     let dir = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
     #[cfg(target_os = "macos")]
-    let dir = std::env::var_os("HOME")
-        .map(|p| PathBuf::from(p).join("Library/Application Support"));
+    let dir =
+        std::env::var_os("HOME").map(|p| PathBuf::from(p).join("Library/Application Support"));
     #[cfg(target_os = "linux")]
-    let dir = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).or_else(|| {
-        std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share"))
-    });
+    let dir = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share")));
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     let dir: Option<PathBuf> = None;
-    Ok(dir.ok_or(Error::Storage)?.join("ToastRAMConnect").join("announcement-receipts-v1"))
+    Ok(dir
+        .ok_or(Error::Storage)?
+        .join("ToastRAMConnect")
+        .join("announcement-receipts-v1"))
 }
 
 fn scoped_dir(root: &Path, binding: &str, account: Uuid, device: Uuid) -> PathBuf {
@@ -124,7 +137,9 @@ fn private_dir(path: &Path) -> Result<(), Error> {
 fn sync_dir(path: &Path) -> Result<(), Error> {
     #[cfg(unix)]
     {
-        File::open(path).and_then(|f| f.sync_all()).map_err(|_| Error::Storage)?;
+        std::fs::File::open(path)
+            .and_then(|f| f.sync_all())
+            .map_err(|_| Error::Storage)?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -161,7 +176,11 @@ fn claim(dir: &Path, id: Uuid) -> Result<bool, Error> {
             Ok(true)
         }
         Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            if receipt_exists(dir, id)? { Ok(false) } else { Err(Error::Storage) }
+            if receipt_exists(dir, id)? {
+                Ok(false)
+            } else {
+                Err(Error::Storage)
+            }
         }
         Err(_) => Err(Error::Storage),
     }
@@ -192,7 +211,10 @@ impl AnnouncementRequest {
     pub fn wait(self) -> AnnouncementResponse {
         let result = receive_bounded(self.request, 200, MAX_RESPONSE);
         AnnouncementResponse {
-            binding: ConversationResponseBinding { access: self.access },
+            binding: ConversationResponseBinding {
+                access: self.access,
+                discovery: false,
+            },
             kind: self.kind,
             sent: self.sent,
             received: Instant::now(),
@@ -210,8 +232,11 @@ fn optional_access(access: &str, expires: Instant) -> Result<(), Error> {
     Ok(())
 }
 
-fn finish_optional(access: &str, binding: ConversationResponseBinding,
-                   result: Result<Value, Error>) -> Result<Value, Error> {
+fn finish_optional(
+    access: &str,
+    binding: ConversationResponseBinding,
+    result: Result<Value, Error>,
+) -> Result<Value, Error> {
     if access.is_empty() || access != binding.access.as_str() {
         return Err(Error::LoginRequired);
     }
@@ -220,13 +245,20 @@ fn finish_optional(access: &str, binding: ConversationResponseBinding,
 
 impl Session {
     fn receipt_dir(&self) -> Result<PathBuf, Error> {
-        Ok(scoped_dir(&root()?, &self.client.binding,
-                      self.identity.account_id, self.identity.device_id))
+        Ok(scoped_dir(
+            &root()?,
+            &self.client.binding,
+            self.identity.account_id,
+            self.identity.device_id,
+        ))
     }
 
     pub fn announcement_poll_request(&mut self) -> Result<AnnouncementRequest, Error> {
         optional_access(&self.access, self.expires)?;
-        self.announcement_epoch = self.announcement_epoch.checked_add(1).ok_or(Error::Protocol)?;
+        self.announcement_epoch = self
+            .announcement_epoch
+            .checked_add(1)
+            .ok_or(Error::Protocol)?;
         self.announcement_candidates.clear();
         self.announcement_request(Kind::Poll(self.announcement_epoch), "poll", json!({}))
     }
@@ -237,21 +269,41 @@ impl Session {
         if !receipt_exists(&dir, id)? {
             return Err(Error::Denied);
         }
-        if !self.announcement_candidates.get(&id).is_some_and(|c| Instant::now() < c.deadline) {
+        if !self
+            .announcement_candidates
+            .get(&id)
+            .is_some_and(|c| Instant::now() < c.deadline)
+        {
             return Err(Error::Expired);
         }
         self.announcement_request(Kind::Ack(id), "ack", json!({"id": id}))
     }
 
-    fn announcement_request(&self, kind: Kind, path: &str, body: Value) -> Result<AnnouncementRequest, Error> {
-        if !self.identity.scope.split_whitespace().any(|s| s == "profile") {
+    fn announcement_request(
+        &self,
+        kind: Kind,
+        path: &str,
+        body: Value,
+    ) -> Result<AnnouncementRequest, Error> {
+        if !self
+            .identity
+            .scope
+            .split_whitespace()
+            .any(|s| s == "profile")
+        {
             return Err(Error::Denied);
         }
-        let request = self.client.client
+        let request = self
+            .client
+            .client
             .post(format!("{}/v1/announcements/{path}", self.client.issuer()))
-            .bearer_auth(&*self.access).json(&body);
+            .bearer_auth(&*self.access)
+            .json(&body);
         Ok(AnnouncementRequest {
-            request, access: Zeroizing::new(self.access.to_string()), kind, sent: Instant::now(),
+            request,
+            access: Zeroizing::new(self.access.to_string()),
+            kind,
+            sent: Instant::now(),
         })
     }
 
@@ -271,7 +323,9 @@ impl Session {
                 let mut available = Vec::new();
                 let mut pending_ack = Vec::new();
                 for (id, candidate) in &offers {
-                    if Instant::now() >= candidate.deadline { continue; }
+                    if Instant::now() >= candidate.deadline {
+                        continue;
+                    }
                     if receipt_exists(&dir, *id)? {
                         pending_ack.push(*id);
                     } else {
@@ -294,7 +348,10 @@ impl Session {
     /// Claim before exposing the text to the host UI. Duplicate claim returns null.
     pub fn claim_announcement(&mut self, id: Uuid) -> Result<Value, Error> {
         optional_access(&self.access, self.expires)?;
-        let candidate = self.announcement_candidates.get(&id).ok_or(Error::Expired)?;
+        let candidate = self
+            .announcement_candidates
+            .get(&id)
+            .ok_or(Error::Expired)?;
         if Instant::now() >= candidate.deadline {
             return Err(Error::Expired);
         }
@@ -321,8 +378,10 @@ mod tests {
         Batch {
             server_time: "2026-11-27T00:00:00+00:00".into(),
             announcements: vec![Notice {
-                id: Uuid::new_v4(), body: "Maintenance".into(),
-                starts_at: "2026-11-26T23:00:00+00:00".into(), expires_at: expiry.into(),
+                id: Uuid::new_v4(),
+                body: "Maintenance".into(),
+                starts_at: "2026-11-26T23:00:00+00:00".into(),
+                expires_at: expiry.into(),
             }],
         }
     }
@@ -330,10 +389,19 @@ mod tests {
     #[test]
     fn optional_auth_never_invalidates_or_rotates_shared_access() {
         let access = Zeroizing::new("current".to_string());
-        let bound = |token: &str| ConversationResponseBinding { access: Zeroizing::new(token.to_string()) };
-        assert!(matches!(finish_optional(&access, bound("current"), Err(Error::LoginRequired)), Err(Error::LoginRequired)));
+        let bound = |token: &str| ConversationResponseBinding {
+            access: Zeroizing::new(token.to_string()),
+            discovery: false,
+        };
+        assert!(matches!(
+            finish_optional(&access, bound("current"), Err(Error::LoginRequired)),
+            Err(Error::LoginRequired)
+        ));
         assert_eq!(access.as_str(), "current");
-        assert!(matches!(finish_optional(&access, bound("old"), Ok(json!({}))), Err(Error::LoginRequired)));
+        assert!(matches!(
+            finish_optional(&access, bound("old"), Ok(json!({}))),
+            Err(Error::LoginRequired)
+        ));
         assert!(optional_access(&access, Instant::now() - Duration::from_secs(1)).is_err());
         assert!(optional_access(&access, Instant::now() + Duration::from_secs(10)).is_ok());
     }
@@ -341,12 +409,22 @@ mod tests {
     #[test]
     fn subtract_latency_and_reject_invalid_windows() {
         let start = Instant::now();
-        assert!(candidates(batch("2026-11-27T00:00:01+00:00"), start,
-                           start + Duration::from_secs(2)).unwrap().is_empty());
-        assert!(matches!(candidates(batch("2026-11-26T23:30:00+00:00"), start, start),
-                         Err(Error::Protocol)));
+        assert!(candidates(
+            batch("2026-11-27T00:00:01+00:00"),
+            start,
+            start + Duration::from_secs(2)
+        )
+        .unwrap()
+        .is_empty());
+        assert!(matches!(
+            candidates(batch("2026-11-26T23:30:00+00:00"), start, start),
+            Err(Error::Protocol)
+        ));
         let result = candidates(batch("2026-11-27T04:00:00+00:00"), start, start).unwrap();
-        assert_eq!(result.values().next().unwrap().deadline, start + MAX_OFFER_AGE);
+        assert_eq!(
+            result.values().next().unwrap().deadline,
+            start + MAX_OFFER_AGE
+        );
     }
 
     #[test]
@@ -356,11 +434,11 @@ mod tests {
         let a = scoped_dir(&root, "server|ca", account, Uuid::new_v4());
         let b = scoped_dir(&root, "server|ca", account, Uuid::new_v4());
         let id = Uuid::new_v4();
-        assert!(!receipt_exists(&a,id).unwrap());
-        assert!(claim(&a,id).unwrap());
-        assert!(receipt_exists(&a,id).unwrap());
-        assert!(!claim(&a,id).unwrap());
-        assert!(claim(&b,id).unwrap());
+        assert!(!receipt_exists(&a, id).unwrap());
+        assert!(claim(&a, id).unwrap());
+        assert!(receipt_exists(&a, id).unwrap());
+        assert!(!claim(&a, id).unwrap());
+        assert!(claim(&b, id).unwrap());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -370,8 +448,8 @@ mod tests {
         let id = Uuid::new_v4();
         private_dir(&dir).unwrap();
         let other = dir.clone();
-        let thread = std::thread::spawn(move || claim(&other,id).unwrap());
-        let first = claim(&dir,id).unwrap();
+        let thread = std::thread::spawn(move || claim(&other, id).unwrap());
+        let first = claim(&dir, id).unwrap();
         assert_ne!(first, thread.join().unwrap());
         fs::remove_dir_all(dir).unwrap();
     }

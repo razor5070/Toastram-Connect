@@ -1,4 +1,4 @@
-//! Provider-neutral local validation primitives. Wire endpoints remain unassigned.
+//! Provider-neutral V1 payload validation and interoperable checkpoint commitments.
 //! These types confer neither authorization nor durable persistence.
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -68,7 +68,7 @@ pub struct Payload {
     pub blocks: Vec<ContentBlock>,
     pub extensions: BTreeMap<String, Value>,
 }
-fn namespace(s: &str) -> bool {
+pub(crate) fn namespace(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.contains('.')
@@ -76,7 +76,7 @@ fn namespace(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
         && s.split('.').all(|part| !part.is_empty())
 }
-fn depth(v: &Value, remaining: usize) -> bool {
+pub(crate) fn depth(v: &Value, remaining: usize) -> bool {
     if remaining == 0 {
         return false;
     }
@@ -88,7 +88,7 @@ fn depth(v: &Value, remaining: usize) -> bool {
 }
 impl Payload {
     /// Validate on the host before giving a payload to a provider or plugin.
-    /// Does not validate tool execution rights or interpret extension content.
+    /// Validates core block schemas but never grants tool execution rights.
     pub fn validate(
         &self,
         negotiated: &Capabilities,
@@ -103,7 +103,7 @@ impl Payload {
         if self.blocks.is_empty() || self.blocks.len() > MAX_BLOCKS {
             return Err(ValidationError::Invalid);
         }
-        if self.extensions.keys().any(|k| !namespace(k)) {
+        if self.extensions.len() > 64 || self.extensions.keys().any(|k| !namespace(k)) {
             return Err(ValidationError::Invalid);
         }
         for block in &self.blocks {
@@ -120,10 +120,17 @@ impl Payload {
                 return Err(ValidationError::TooLarge);
             }
         }
+        for block in &self.blocks {
+            validate_core_block(block)?;
+            validate_numbers(&block.data)?;
+        }
         if self.extensions.values().any(|v| !depth(v, MAX_DEPTH)) {
             return Err(ValidationError::TooLarge);
         }
-        let bytes = serde_json::to_vec(self).map_err(|_| ValidationError::Invalid)?;
+        for value in self.extensions.values() {
+            validate_numbers(value)?;
+        }
+        let bytes = canonical_payload(self)?;
         if bytes.len() > max_bytes.min(MAX_PAYLOAD_BYTES) {
             return Err(ValidationError::TooLarge);
         }
@@ -139,7 +146,9 @@ impl Payload {
         if bytes.len() > max_bytes.min(MAX_PAYLOAD_BYTES) {
             return Err(ValidationError::TooLarge);
         }
-        let payload: Self = serde_json::from_slice(bytes).map_err(|_| ValidationError::Invalid)?;
+        let payload: Self =
+            serde_json::from_value(parse_json_strict(bytes, max_bytes.min(MAX_PAYLOAD_BYTES))?)
+                .map_err(|_| ValidationError::Invalid)?;
         payload.validate(negotiated, max_bytes)?;
         Ok(payload)
     }
@@ -303,5 +312,302 @@ mod tests {
         receipt.binding = binding.clone();
         receipt.committed_revision = 0;
         assert_eq!(receipt.validate(&binding), Err(ValidationError::Invalid));
+    }
+}
+
+/// Strict JSON parser rejecting duplicate object keys at every depth. Metadata
+/// integers remain exact i64/u64; the narrower JCS rule applies inside payloads.
+pub fn parse_json_strict(bytes: &[u8], max: usize) -> Result<Value, ValidationError> {
+    use serde::de::{self, MapAccess, SeqAccess, Visitor};
+    use std::fmt;
+    struct Strict(Value);
+    impl<'de> Deserialize<'de> for Strict {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Strict;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("strict JSON")
+                }
+                fn visit_bool<E: de::Error>(self, v: bool) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_f64<E: de::Error>(self, v: f64) -> Result<Strict, E> {
+                    serde_json::Number::from_f64(v)
+                        .map(|n| Strict(Value::Number(n)))
+                        .ok_or_else(|| E::custom("invalid number"))
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Strict, E> {
+                    Ok(Strict(Value::Null))
+                }
+                fn visit_none<E: de::Error>(self) -> Result<Strict, E> {
+                    Ok(Strict(Value::Null))
+                }
+                fn visit_seq<A: SeqAccess<'de>>(self, mut a: A) -> Result<Strict, A::Error> {
+                    let mut values = Vec::new();
+                    while let Some(Strict(v)) = a.next_element::<Strict>()? {
+                        values.push(v);
+                    }
+                    Ok(Strict(Value::Array(values)))
+                }
+                fn visit_map<A: MapAccess<'de>>(self, mut a: A) -> Result<Strict, A::Error> {
+                    let mut values = serde_json::Map::new();
+                    while let Some(k) = a.next_key::<String>()? {
+                        if values.contains_key(&k) {
+                            return Err(de::Error::custom("duplicate key"));
+                        }
+                        let Strict(v) = a.next_value::<Strict>()?;
+                        values.insert(k, v);
+                    }
+                    Ok(Strict(Value::Object(values)))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    if bytes.len() > max {
+        return Err(ValidationError::TooLarge);
+    }
+    serde_json::from_slice::<Strict>(bytes)
+        .map(|s| s.0)
+        .map_err(|_| ValidationError::Invalid)
+}
+
+fn validate_numbers(v: &Value) -> Result<(), ValidationError> {
+    match v {
+        Value::Number(n) => {
+            if n.as_i64()
+                .is_some_and(|n| !(-9007199254740991..=9007199254740991).contains(&n))
+                || n.as_u64().is_some_and(|n| n > 9007199254740991)
+            {
+                return Err(ValidationError::Invalid);
+            }
+        }
+        Value::Array(a) => {
+            for v in a {
+                validate_numbers(v)?;
+            }
+        }
+        Value::Object(o) => {
+            for v in o.values() {
+                validate_numbers(v)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+fn validate_core_block(b: &ContentBlock) -> Result<(), ValidationError> {
+    if b.version != 1 {
+        return Ok(());
+    } // unknown optional versions stay opaque
+    let keys = |expected: &[&str]| {
+        b.data.as_object().is_some_and(|o| {
+            o.len() == expected.len() && expected.iter().all(|k| o.contains_key(*k))
+        })
+    };
+    let valid = match b.kind.as_str() {
+        "core.text" => keys(&["text"]) && b.data["text"].is_string(),
+        "core.tool_call" => {
+            keys(&["call_id", "name", "arguments"])
+                && canonical_uuid(&b.data["call_id"])
+                && b.data["name"]
+                    .as_str()
+                    .is_some_and(|s| !s.is_empty() && s.len() <= 128)
+                && b.data["arguments"].is_object()
+        }
+        "core.tool_result" => {
+            keys(&["call_id", "status", "result"])
+                && canonical_uuid(&b.data["call_id"])
+                && matches!(b.data["status"].as_str(), Some("ok" | "error" | "unknown"))
+        }
+        _ => true,
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(ValidationError::Invalid)
+    }
+}
+pub(crate) fn canonical_uuid(v: &Value) -> bool {
+    v.as_str()
+        .is_some_and(|s| Uuid::parse_str(s).is_ok_and(|u| !u.is_nil() && u.to_string() == s))
+}
+/// RFC8785 canonical payload bytes. Not a general serializer for exact database
+/// integers outside the JCS safe integer range.
+pub fn canonical_payload(p: &Payload) -> Result<Vec<u8>, ValidationError> {
+    let v = serde_json::to_value(p).map_err(|_| ValidationError::Invalid)?;
+    validate_numbers(&v)?;
+    serde_json_canonicalizer::to_vec(&v).map_err(|_| ValidationError::Invalid)
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoverageRecord {
+    pub message_id: Uuid,
+    pub sequence: u64,
+    pub record_version: u32,
+}
+/// Stable binary coverage commitment, never ordinary JSON hashing.
+pub fn coverage_commitment(
+    account: Uuid,
+    persona: Uuid,
+    conversation: Uuid,
+    records: &[CoverageRecord],
+) -> Result<String, ValidationError> {
+    use sha2::{Digest, Sha256};
+    if [account, persona, conversation].iter().any(Uuid::is_nil)
+        || records.is_empty()
+        || records.len() > 4096
+    {
+        return Err(ValidationError::Invalid);
+    }
+    let mut ids = BTreeSet::new();
+    let mut h = Sha256::new();
+    h.update(b"ToastRAM:context-coverage:v1\0");
+    for u in [account, persona, conversation] {
+        h.update(u.as_bytes());
+    }
+    h.update((records.len() as u32).to_be_bytes());
+    let mut previous = 0;
+    for r in records {
+        if r.message_id.is_nil()
+            || !ids.insert(r.message_id)
+            || r.sequence <= previous
+            || r.sequence >= i64::MAX as u64
+            || r.record_version != 1
+        {
+            return Err(ValidationError::Invalid);
+        }
+        previous = r.sequence;
+        h.update(r.message_id.as_bytes());
+        h.update(r.sequence.to_be_bytes());
+        h.update(r.record_version.to_be_bytes());
+    }
+    Ok(format!("{:x}", h.finalize()))
+}
+/// Caller supplies fresh 32-byte CSPRNG salt once and retains it for exact retry.
+pub fn payload_commitment(p: &Payload, salt: &[u8; 32]) -> Result<String, ValidationError> {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    h.update(b"ToastRAM:checkpoint-payload:v1\0");
+    h.update(salt);
+    h.update(canonical_payload(p)?);
+    Ok(format!("{:x}", h.finalize()))
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use serde_json::json;
+    fn uid(n: u128) -> Uuid {
+        Uuid::parse_str(&format!("00000000-0000-4000-8000-{n:012x}")).unwrap()
+    }
+    fn p() -> Payload {
+        serde_json::from_value(json!({"protocol_version":1,"blocks":[{"kind":"core.text","version":1,"required":true,"data":{"text":"synthetic"}}],"extensions":{}})).unwrap()
+    }
+    #[test]
+    fn published_commitment_vectors_match() {
+        let mut salt = [0u8; 32];
+        for (i, b) in salt.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        assert_eq!(
+            payload_commitment(&p(), &salt).unwrap(),
+            "5dcb3850a6bb1a2430b664efdb46adb224dd2b4bff749fb1869b751d2d2a24ca"
+        );
+        let records = [CoverageRecord {
+            message_id: uid(7),
+            sequence: 1,
+            record_version: 1,
+        }];
+        assert_eq!(
+            coverage_commitment(uid(1), uid(3), uid(4), &records).unwrap(),
+            "5747884bc3ffabcb941ec8fd0b194f0cb200e576957703d82ccd567260d704b7"
+        );
+        assert_ne!(
+            coverage_commitment(uid(2), uid(3), uid(4), &records).unwrap(),
+            coverage_commitment(uid(1), uid(3), uid(4), &records).unwrap()
+        );
+    }
+    #[test]
+    fn duplicate_keys_surrogates_and_trailing_data_are_rejected() {
+        for raw in [
+            br#"{"data":{"x":1,"x":2}}"#.as_slice(),
+            br#"{"x":[{"a":1,"\u0061":2}]}"#,
+            br#"{"x":"\ud800"}"#,
+            b"{} null",
+            b"NaN",
+        ] {
+            assert!(parse_json_strict(raw, 4096).is_err());
+        }
+        assert_eq!(
+            parse_json_strict(b"9223372036854775806", 4096)
+                .unwrap()
+                .as_u64(),
+            Some(9223372036854775806)
+        );
+    }
+    #[test]
+    fn jcs_utf16_sort_numbers_and_safe_integer_policy() {
+        let mut p = p();
+        p.extensions.insert(
+            "example.numbers".into(),
+            json!({"\u{e000}":1,"\u{10000}":2,"negative_zero":-0.0,"small":1e-7,"large":1e20}),
+        );
+        let canonical = String::from_utf8(canonical_payload(&p).unwrap()).unwrap();
+        assert!(canonical.find('\u{10000}').unwrap() < canonical.find('\u{e000}').unwrap());
+        assert!(canonical.contains("\"negative_zero\":0"));
+        assert!(canonical.contains("\"small\":1e-7"));
+        assert!(canonical.contains("\"large\":100000000000000000000"));
+        p.extensions
+            .insert("example.unsafe".into(), json!(9007199254740992u64));
+        assert!(canonical_payload(&p).is_err());
+    }
+    #[test]
+    fn optional_core_blocks_still_require_valid_core_schema() {
+        let mut p = p();
+        p.blocks[0].required = false;
+        p.blocks[0].data = json!({"text":7});
+        let c = Capabilities {
+            protocol_versions: [1].into(),
+            ..Capabilities::default()
+        };
+        assert_eq!(p.validate(&c, 4096), Err(ValidationError::Invalid));
+    }
+    #[test]
+    fn coverage_rejects_duplicate_unordered_and_invalid_versions() {
+        let mut records = vec![
+            CoverageRecord {
+                message_id: uid(7),
+                sequence: 1,
+                record_version: 1,
+            },
+            CoverageRecord {
+                message_id: uid(8),
+                sequence: 2,
+                record_version: 1,
+            },
+        ];
+        assert!(coverage_commitment(uid(1), uid(3), uid(4), &records).is_ok());
+        records[1].sequence = 1;
+        assert!(coverage_commitment(uid(1), uid(3), uid(4), &records).is_err());
+        records[1].sequence = 2;
+        records[1].message_id = uid(7);
+        assert!(coverage_commitment(uid(1), uid(3), uid(4), &records).is_err());
+        records[1].message_id = uid(8);
+        records[1].record_version = 2;
+        assert!(coverage_commitment(uid(1), uid(3), uid(4), &records).is_err());
     }
 }
