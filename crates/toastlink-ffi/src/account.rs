@@ -54,6 +54,25 @@ fn error(e: Error) -> i32 {
         Error::Rejected(n) => 1000 + i32::from(n),
     }
 }
+fn serialize_result(result: &Value, visual: bool) -> Result<Vec<u8>, Error> {
+    if !visual {
+        return serde_json::to_vec(result).map_err(|_| Error::Protocol);
+    }
+    let size = result
+        .get("data_base64")
+        .and_then(Value::as_str)
+        .ok_or(Error::Protocol)?
+        .len();
+    if size > 89478488 {
+        return Err(Error::Protocol);
+    }
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size + 1024)
+        .map_err(|_| Error::Transport)?;
+    serde_json::to_writer(&mut bytes, result).map_err(|_| Error::Protocol)?;
+    Ok(bytes)
+}
 fn boundary(f: impl FnOnce() -> Result<(), Error>) -> i32 {
     catch_unwind(AssertUnwindSafe(f))
         .map(|r| r.err().map_or(0, error))
@@ -260,7 +279,16 @@ impl State {
                 mime,
             } => {
                 let bytes = s.visual_asset(persona_id, kind, &sha256, &mime)?;
-                json!({"sha256":sha256,"mime":mime,"data_base64":STANDARD.encode(bytes)})
+                let mut encoded = String::new();
+                encoded
+                    .try_reserve_exact(4 * bytes.len().div_ceil(3))
+                    .map_err(|_| Error::Transport)?;
+                STANDARD.encode_string(&bytes, &mut encoded);
+                let mut object = serde_json::Map::new();
+                object.insert("sha256".into(), Value::String(sha256));
+                object.insert("mime".into(), Value::String(mime));
+                object.insert("data_base64".into(), Value::String(encoded));
+                Value::Object(object)
             }
             Op::Blank { activate } => json!(s.blank(activate)?),
             Op::Generate { model, activate } => json!(s.generate(&model, activate)?),
@@ -359,6 +387,7 @@ pub unsafe extern "C" fn toast_account_v2_call(
             Some(Object::Client(c)) => c.clone(),
             _ => return Err(Error::Protocol),
         };
+        let visual_result = matches!(&op, Op::VisualAsset { .. });
         let result = match op {
             Op::Conversation { action, args } => {
                 let request = {
@@ -398,9 +427,7 @@ pub unsafe extern "C" fn toast_account_v2_call(
             other => client.lock().map_err(|_| Error::Storage)?.execute(other)?,
         };
         unsafe {
-            *out = insert(Object::Bytes(
-                serde_json::to_vec(&result).map_err(|_| Error::Protocol)?,
-            ))?;
+            *out = insert(Object::Bytes(serialize_result(&result, visual_result)?))?;
         }
         Ok(())
     })

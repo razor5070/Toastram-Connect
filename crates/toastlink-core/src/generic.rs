@@ -1650,6 +1650,7 @@ mod session_tests {
             },
             access: Zeroizing::new("synthetic-only".into()),
             expires: Instant::now() + Duration::from_secs(300),
+            verified_visual: None,
             generic_discovery: Some((discovery(&scope), Zeroizing::new("synthetic-only".into()))),
             announcement_epoch: 0,
             announcement_candidates: Default::default(),

@@ -403,6 +403,7 @@ pub struct Session {
     identity: Identity,
     access: Zeroizing<String>,
     expires: Instant,
+    verified_visual: Option<(uuid::Uuid, Visuals)>,
     generic_discovery: Option<(generic::GenericDiscovery, Zeroizing<String>)>,
     announcement_epoch: u64,
     announcement_candidates: std::collections::BTreeMap<uuid::Uuid, announcements::Candidate>,
@@ -427,6 +428,7 @@ impl AccountClient {
             identity,
             access: Zeroizing::new(tokens.access_token.clone()),
             expires: Instant::now() + Duration::from_secs(tokens.expires_in.saturating_sub(15)),
+            verified_visual: None,
             generic_discovery: None,
             announcement_epoch: 0,
             announcement_candidates: std::collections::BTreeMap::new(),
@@ -639,13 +641,17 @@ const ANIMATION_VERSION: &str = "toastram.avatar-animation-selection.v2";
 const PLAYBACK_VERSION: &str = "toastram.avatar-playback.v2";
 const REVIEW_SCHEMA: &str = "toastram.avatar-owner-review.v2";
 
+#[cfg(test)]
 fn unified_manifest() -> serde_json::Value {
+    unified_manifest_size(144, 180)
+}
+fn unified_manifest_size(width: usize, height: usize) -> serde_json::Value {
     let mut frames = serde_json::Map::new();
     for (column, state) in VISUAL_STATES.iter().enumerate() {
         let cells: Vec<_> = (0..8)
             .map(|row| {
                 json!({
-                    "x": column * 144, "y": row * 180, "w": 144, "h": 180,
+                    "x": column * width, "y": row * height, "w": width, "h": height,
                     "ms": VISUAL_FRAME_MS[column]
                 })
             })
@@ -734,10 +740,15 @@ impl VisualKind {
     }
 }
 
-#[derive(serde::Serialize, Deserialize)]
+#[derive(Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VisualAsset {
     pub sha256: String,
     pub mime: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame_size: Option<[u32; 2]>,
 }
 impl VisualAsset {
     fn valid(&self) -> bool {
@@ -745,7 +756,8 @@ impl VisualAsset {
     }
 }
 
-#[derive(serde::Serialize, Deserialize)]
+#[derive(Clone, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Visuals {
     pub revision: u64,
     pub avatar: Option<VisualAsset>,
@@ -753,32 +765,75 @@ pub struct Visuals {
     pub manifest: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub studio_review: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub portable_import: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_upload: Option<serde_json::Value>,
 }
 
 impl Visuals {
+    fn hd(&self) -> bool {
+        self.sprites
+            .as_ref()
+            .is_some_and(|a| a.quality.as_deref() == Some("hd") && a.frame_size == Some([576, 720]))
+    }
     fn valid(&self, persona: uuid::Uuid) -> bool {
-        match (
-            &self.avatar,
-            &self.sprites,
-            &self.manifest,
-            &self.studio_review,
-        ) {
-            // An unpublished or retired legacy package can retain a nonzero revision.
-            (None, None, None, None) => true,
-            (Some(avatar), Some(sprites), Some(manifest), Some(review)) => {
-                self.revision > 0
-                    && avatar.valid()
-                    && sprites.valid()
-                    && manifest == &unified_manifest()
-                    && review["schema"].as_str() == Some(REVIEW_SCHEMA)
-                    && review["persona_id"].as_str() == Some(persona.to_string().as_str())
-                    && review["preview_sha256"].as_str() == Some(avatar.sha256.as_str())
-                    && review["atlas_sha256"].as_str() == Some(sprites.sha256.as_str())
-                    && review["animation_selection"] == unified_selection()
-                    && review["animation_playback"] == unified_playback()
-            }
-            _ => false,
+        let receipts = [
+            self.studio_review.as_ref(),
+            self.portable_import.as_ref(),
+            self.owner_upload.as_ref(),
+        ];
+        if self.avatar.is_none() && self.sprites.is_none() && self.manifest.is_none() {
+            return receipts.iter().all(|p| p.is_none());
         }
+        let (Some(a), Some(s), Some(m)) = (&self.avatar, &self.sprites, &self.manifest) else {
+            return false;
+        };
+        if self.revision == 0
+            || !a.valid()
+            || !s.valid()
+            || a.quality.is_some()
+            || a.frame_size.is_some()
+            || receipts.iter().filter(|p| p.is_some()).count() != 1
+        {
+            return false;
+        }
+        let hd = self.hd();
+        if !hd && (s.quality.is_some() || s.frame_size.is_some())
+            || m != &unified_manifest_size(if hd { 576 } else { 144 }, if hd { 720 } else { 180 })
+        {
+            return false;
+        }
+        let p = receipts.iter().flatten().next().unwrap();
+        if !p.is_object()
+            || p["preview_sha256"] != a.sha256
+            || p["atlas_sha256"] != s.sha256
+            || p["animation_selection"] != unified_selection()
+            || p["animation_playback"] != unified_playback()
+        {
+            return false;
+        }
+        if self.portable_import.is_some() {
+            // Portable v1 has no persona_id: binding is the authenticated
+            // requested resource, session identity, and pinned asset hashes.
+            return p.as_object().is_some_and(|o| o.len() == 5)
+                && p["schema"] == "toastram.avatar-portable.v1";
+        }
+        if p["persona_id"] != persona.to_string() {
+            return false;
+        }
+        if self.owner_upload.is_some() {
+            return p.as_object().is_some_and(|o| o.len() == 7)
+                && p["schema"] == "toastram.avatar-owner-upload.v1"
+                && p["package_sha256"].as_str().is_some_and(visual_hash);
+        }
+        p["schema"] == REVIEW_SCHEMA
+            && p["report_sha256"].as_str().is_some_and(visual_hash)
+            && p["policy_sha256"].as_str().is_some_and(visual_hash)
+            && p["revision"].as_u64().is_some()
+            && p["policy_revision"].as_u64().is_some_and(|n| n > 0)
+            && p["project"].is_string()
+            && p["job"].is_string()
     }
 }
 
@@ -906,6 +961,7 @@ impl Session {
     }
     /// Read-only canonical account metadata; never consult legacy adapter identity.
     pub fn visuals(&mut self, id: uuid::Uuid) -> Result<Visuals, Error> {
+        self.verified_visual = None;
         #[derive(Deserialize)]
         struct Envelope {
             visuals: Visuals,
@@ -916,6 +972,7 @@ impl Session {
         if !response.valid(id) {
             return Err(Error::Protocol);
         }
+        self.verified_visual = Some((id, response.clone()));
         Ok(response)
     }
 
@@ -932,8 +989,16 @@ impl Session {
         if !visual_hash(sha256) || mime != "image/png" {
             return Err(Error::Protocol);
         }
-        let max_bytes = kind.max_bytes();
         self.ready()?;
+        let hd = matches!(kind, VisualKind::Sprites)
+            && self.verified_visual.as_ref().is_some_and(|(persona, v)| {
+                *persona == id && v.hd() && v.sprites.as_ref().is_some_and(|s| s.sha256 == sha256)
+            });
+        let max_bytes = if hd {
+            64 * 1024 * 1024
+        } else {
+            kind.max_bytes()
+        };
         let url = format!(
             "{}/v1/auth/personas/{id}/visuals/{}",
             self.client.issuer(),
@@ -973,6 +1038,14 @@ impl Session {
             return Err(Error::Protocol);
         }
         let mut bytes = Vec::new();
+        let capacity = response
+            .content_length()
+            .map_or(max_bytes, |n| n as usize)
+            .min(max_bytes)
+            + 1;
+        bytes
+            .try_reserve_exact(capacity)
+            .map_err(|_| Error::Transport)?;
         response
             .take((max_bytes + 1) as u64)
             .read_to_end(&mut bytes)
@@ -981,6 +1054,16 @@ impl Session {
             || bytes.len() > max_bytes
             || format!("{:x}", Sha256::digest(&bytes)) != sha256
             || !bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        {
+            return Err(Error::Protocol);
+        }
+        if hd
+            && (bytes.len() < 33
+                || &bytes[12..16] != b"IHDR"
+                || u32::from_be_bytes(bytes[16..20].try_into().unwrap()) != 9792
+                || u32::from_be_bytes(bytes[20..24].try_into().unwrap()) != 5760
+                || bytes[24] != 8
+                || bytes[25] != 6)
         {
             return Err(Error::Protocol);
         }
@@ -1982,6 +2065,64 @@ impl Session {
 #[cfg(test)]
 mod account_tests {
     #[test]
+    fn sd_hd_provenance_and_geometry_are_independently_strict() {
+        let persona = uuid::Uuid::new_v4();
+        for hd in [false, true] {
+            let sprite = if hd {
+                json!({"sha256":"b".repeat(64),"mime":"image/png","quality":"hd","frame_size":[576,720]})
+            } else {
+                json!({"sha256":"b".repeat(64),"mime":"image/png"})
+            };
+            for kind in ["studio_review", "portable_import", "owner_upload"] {
+                let mut p = json!({"schema":if kind=="studio_review"{REVIEW_SCHEMA}else if kind=="portable_import"{"toastram.avatar-portable.v1"}else{"toastram.avatar-owner-upload.v1"},"preview_sha256":"a".repeat(64),"atlas_sha256":"b".repeat(64),"animation_selection":unified_selection(),"animation_playback":unified_playback()});
+                if kind != "portable_import" {
+                    p["persona_id"] = json!(persona);
+                }
+                if kind == "owner_upload" {
+                    p["package_sha256"] = json!("c".repeat(64));
+                }
+                if kind == "studio_review" {
+                    for (k, v) in [
+                        ("report_sha256", json!("c".repeat(64))),
+                        ("policy_sha256", json!("d".repeat(64))),
+                        ("revision", json!(0)),
+                        ("policy_revision", json!(1)),
+                        ("project", json!("fixture")),
+                        ("job", json!("fixture")),
+                    ] {
+                        p[k] = v;
+                    }
+                }
+                let mut value = json!({"revision":1,"avatar":{"sha256":"a".repeat(64),"mime":"image/png"},"sprites":sprite,"manifest":unified_manifest_size(if hd{576}else{144},if hd{720}else{180})});
+                value[kind] = p;
+                let valid = |v: serde_json::Value| {
+                    serde_json::from_value::<Visuals>(v).is_ok_and(|v| v.valid(persona))
+                };
+                assert!(valid(value.clone()), "{kind} hd={hd}");
+                let mut bad = value.clone();
+                bad[kind]["atlas_sha256"] = json!("e".repeat(64));
+                assert!(!valid(bad));
+                let mut bad = value.clone();
+                bad[kind]["animation_playback"]["blend_ms"] = json!(121);
+                assert!(!valid(bad));
+                let mut bad = value.clone();
+                bad["manifest"]["frames"]["idle"][0]["w"] = json!(145);
+                assert!(!valid(bad));
+                let mut bad = value.clone();
+                bad["unknown_provenance"] = json!({});
+                assert!(!valid(bad));
+                let mut bad = value.clone();
+                bad["sprites"]["quality"] = json!("unknown");
+                assert!(!valid(bad));
+                if kind != "portable_import" {
+                    let mut bad = value.clone();
+                    bad[kind]["persona_id"] = json!(uuid::Uuid::new_v4());
+                    assert!(!valid(bad));
+                }
+            }
+        }
+    }
+    #[test]
     fn conversation_response_binding_rejects_stale_results_and_preserves_new_token() {
         let mut current = Zeroizing::new("current".to_owned());
         let bound = |token: &str| ConversationResponseBinding {
@@ -2070,6 +2211,7 @@ mod account_tests {
             "manifest": unified_manifest(),
             "studio_review": {
                 "schema": REVIEW_SCHEMA, "persona_id": id,
+                "report_sha256":"c".repeat(64),"policy_sha256":"d".repeat(64),"revision":0,"policy_revision":1,"project":"fixture","job":"fixture",
                 "preview_sha256": avatar, "atlas_sha256": atlas,
                 "animation_selection": unified_selection(),
                 "animation_playback": unified_playback()

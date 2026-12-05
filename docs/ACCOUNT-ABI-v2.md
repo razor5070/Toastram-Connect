@@ -38,7 +38,7 @@ Forgetting locally cannot guarantee revocation when the server cannot be reached
 
 The standalone toast_account_v2_forget_local function accepts the same origin and CA options as open and erases the bound local credential without contacting the server.
 
-Published visual assets use a single 17-state atlas (2448×1440, 136 frames). The SDK validates the V2 manifest and owner-review bindings before returning metadata. The former expansion operations are rejected. Portrait downloads are bounded to 2 MiB; atlas downloads to 8 MiB. For visual_asset results only, a 12 MiB host copy ceiling accommodates the maximum base64 JSON envelope; the input limit and nonvisual operations are unchanged. Query the actual result length before allocating. The host must decode and check image dimensions and atomically apply matching persona-scoped assets.
+Published visual assets use a single 17-state atlas (2448×1440, 136 frames). The SDK validates the V2 manifest and owner-review bindings before returning metadata. The former expansion operations are rejected. Portrait downloads are bounded to 2 MiB; atlas downloads to 8 MiB. For SD visual_asset results, a 12 MiB host copy ceiling accommodates the base64 JSON envelope; HD sprites require 96 MiB as specified below; the input limit and nonvisual operations are unchanged. Query the actual result length before allocating. The host must decode and check image dimensions and atomically apply matching persona-scoped assets.
 
 Server announcements: see [Announcement ABI v1](ANNOUNCEMENT-ABI-v1.md). The new operations use existing account ABI symbols.
 
@@ -50,3 +50,14 @@ use the same `toast_account_v2_call` symbol and result ownership. Numeric error
 bootstrap from conflict (10) and quota (15). Existing numbers are unchanged.
 No new ABI symbols. New scopes require explicit scoped enrollment; legacy
 credentials do not gain generic content or checkpoint permission automatically.
+
+
+HD visual support (2026-12-05): published SD/HD metadata now validates exactly
+one of studio_review, portable_import or owner_upload against its own schema.
+HD cells are 576x720 (9792x5760 atlas); SD geometry stays unchanged. The same
+visuals/visual_asset operations and ABI symbols apply. Fetch visuals first:
+the SDK permits 64 MiB sprites only for pinned same-persona/hash HD metadata;
+SD/unpinned sprites remain 8 MiB, portraits 2 MiB. Host result copying for sprites
+must allow base64 overhead (89,478,488 bytes at the HD maximum); use a bounded
+96 MiB allowance for that operation only, keeping other limits unchanged.
+See [HD compatibility](AVATAR_HD_COMPATIBILITY.md) for trust and fallback rules.

@@ -122,7 +122,7 @@ class Server(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"visuals":state.get("visual_metadata", visual_metadata)})
         if self.path in (visual_base+"/avatar", visual_base+"/sprites"):
             is_atlas = self.path.endswith("/sprites")
-            body, digest = (atlas_bytes, atlas_hash) if is_atlas else (visual_bytes, visual_hash)
+            body, digest = (state.get("atlas_bytes",atlas_bytes), state.get("atlas_hash",atlas_hash)) if is_atlas else (visual_bytes, visual_hash)
             body += b"changed" if state.get("bad_visual") else b""
             self.send_response(200)
             self.send_header("Content-Type","image/png")
@@ -285,7 +285,7 @@ playback = dict(version="toastram.avatar-playback.v2",frame_count_per_state=8,fr
 visual_metadata = dict(revision=1,avatar=dict(sha256=visual_hash,mime="image/png"),
     sprites=dict(sha256=atlas_hash,mime="image/png"),manifest=manifest,
     studio_review=dict(schema="toastram.avatar-owner-review.v2",persona_id=persona["id"],
-        preview_sha256=visual_hash,atlas_sha256=atlas_hash,
+        preview_sha256=visual_hash,atlas_sha256=atlas_hash,report_sha256="c"*64,policy_sha256="d"*64,revision=0,policy_revision=1,project="fixture",job="fixture",
         animation_selection=selection,animation_playback=playback))
 state = dict(account=uid(), access=token(), refresh=token(), revoked=False, polls=0)
 with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +397,41 @@ with tempfile.TemporaryDirectory() as tmp:
         operation(client,"visuals",12,persona_id=uid())
         operation(client,"visual_asset",3,**dict(visual_args,kind="../avatar"))
         operation(client,"visual_asset",3,**dict(visual_args,mime="text/html"))
+        # HD is allowed only after verified same-persona/same-hash metadata.
+        compressor=zlib.compressobj()
+        hd_stream=[]
+        row=b"\0"+b"\x01\x02\x03\xff"*9792
+        for _ in range(5760):
+            part=compressor.compress(row)
+            if part:hd_stream.append(part)
+        hd_stream.append(compressor.flush())
+        header=b"\x89PNG\r\n\x1a\n"+png_chunk(b"IHDR",struct.pack(">IIBBBBB",9792,5760,8,6,0,0,0))
+        compressed=png_chunk(b"IDAT",b"".join(hd_stream));end=png_chunk(b"IEND",b"")
+        hd_bytes=header+compressed+png_chunk(b"raNd",b"\0"*(64*1024*1024-len(header+compressed+end)-12))+end
+        hd_hash=hashlib.sha256(hd_bytes).hexdigest()
+        state["atlas_bytes"]=hd_bytes;state["atlas_hash"]=hd_hash
+        state["oversize_visual"]=True
+        operation(client,"visual_asset",3,persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        state.pop("oversize_visual")
+        hd=deepcopy_module.deepcopy(visual_metadata);hd["sprites"].update(sha256=hd_hash,quality="hd",frame_size=[576,720])
+        for frames in hd["manifest"]["frames"].values():
+            for cell in frames:
+                for k in ("x","y","w","h"):cell[k]*=4
+        original=hd.pop("studio_review")
+        for kind in ("portable_import","owner_upload"):
+            metadata=deepcopy_module.deepcopy(hd)
+            provenance=dict(schema="toastram.avatar-portable.v1" if kind=="portable_import" else "toastram.avatar-owner-upload.v1",preview_sha256=visual_hash,atlas_sha256=hd_hash,animation_selection=selection,animation_playback=playback)
+            if kind=="owner_upload":provenance.update(persona_id=persona["id"],package_sha256="c"*64)
+            metadata[kind]=provenance;state["visual_metadata"]=metadata
+            assert operation(client,"visuals",persona_id=persona["id"])==metadata
+        result=operation(client,"visual_asset",persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        assert len(result["data_base64"])==89478488
+        assert hashlib.sha256(base64.b64decode(result["data_base64"],validate=True)).hexdigest()==hd_hash
+        state["oversize_visual"]=True
+        operation(client,"visual_asset",3,persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        state.pop("oversize_visual")
+        for k in ("visual_metadata","atlas_bytes","atlas_hash"):state.pop(k)
+        assert operation(client,"visuals",persona_id=persona["id"])==visual_metadata
         assert operation(client, "blank", activate=True)["name"] == ""
         assert (
             operation(client, "generate", model="fixture", activate=True)["id"]

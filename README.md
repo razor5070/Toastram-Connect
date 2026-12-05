@@ -173,13 +173,13 @@ assets scoped to the authenticated issuer, account and persona.
 
 Returns sha256, mime, data_base64. Only avatar/sprites kinds are permitted.
 The SDK checks exact PNG MIME, ETag, SHA-256 and image signature, with
-a 2 MiB portrait limit and an 8 MiB unified atlas limit. The atlas is
+a 2 MiB portrait limit and an 8 MiB unified atlas limit. The SD atlas is
 2448×1440 (17 columns × 8 rows of 144×180 frames). The old expansion
 manifest operation and expansion asset kind are removed; old visual
 packages are not accepted. The C ABI signatures are unchanged, but
 desktop callers must accommodate base64 expansion: an 8 MiB PNG produces
 11,184,812 base64 bytes plus JSON overhead. Use the two-call size query
-and a bounded 12 MiB result allowance for visual_asset only; keep existing
+and a bounded 12 MiB result allowance for SD visual_asset (96 MiB for HD sprites); keep existing
 limits for other operations. A changed hash is a protocol failure:
 refresh metadata, never display mismatched bytes. The desktop must
 additionally decode pixels, verify dimensions and frame bounds, reject
@@ -220,3 +220,12 @@ compaction decisions, plugin execution or automatic synchronization/retries.
 Server implementation and joint interoperability qualification are still required
 before Desktop integration. V1 retains server-side encryption; V2 key custody
 remains deferred. This work neither deploys nor changes live user data.
+
+
+## SD and HD avatar compatibility
+
+[HD visual contract](docs/AVATAR_HD_COMPATIBILITY.md) adds strict Studio, portable
+and owner-upload provenance, the exact 576x720 HD cells and metadata-pinned
+64 MiB atlas reads. SD stays compatible. Existing ABI symbols remain unchanged;
+sprites-only host buffers must accommodate the larger base64 result. This is
+SDK compatibility work, not server deployment or installer publication.
