@@ -102,6 +102,8 @@ class Server(http.server.BaseHTTPRequestHandler):
         if not self.auth():
             return self.send(401, {"error": "invalid_token"})
         if self.path.endswith("/me"):
+            if state.get("me_failure"):
+                return self.send(state["me_failure"], {"error": "fixture_failure"})
             return self.send(
                 200,
                 dict(
@@ -345,6 +347,42 @@ with tempfile.TemporaryDirectory() as tmp:
             if decision == "slow_down":
                 operation(client, "poll", 5)
         state.pop("decision")
+
+        # Once issuance succeeds, retries must verify/store the same tokens,
+        # never redeem the consumed device grant a second time.
+        authorize()
+        state["me_failure"] = 503
+        before = state["polls"]
+        operation(client, "poll", 1503)
+        assert state["polls"] == before + 1
+        operation(client, "poll", 1503)
+        assert state["polls"] == before + 1
+        state.pop("me_failure")
+        recovered = operation(client, "poll")
+        assert recovered["account_id"] == state["account"]
+        assert state["polls"] == before + 1
+        operation(client, "poll", 8)
+
+        # Terminal authorization failures discard retained credentials.
+        authorize()
+        state["me_failure"] = 401
+        before = state["polls"]
+        operation(client, "poll", 9)
+        state.pop("me_failure")
+        operation(client, "poll", 8)
+        assert state["polls"] == before + 1
+
+        # A transient error cannot extend the issued credential's lifetime.
+        authorize()
+        state["access_ttl"] = 1
+        state["me_failure"] = 503
+        before = state["polls"]
+        operation(client, "poll", 1503)
+        state.pop("me_failure")
+        time.sleep(1.1)
+        operation(client, "poll", 8)
+        assert state["polls"] == before + 1
+
         authorize()
         state["access_ttl"] = 10
         account = operation(client, "poll")

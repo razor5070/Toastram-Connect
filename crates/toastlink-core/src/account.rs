@@ -341,6 +341,36 @@ impl Tokens {
         Ok(())
     }
 }
+/// A successfully issued login awaiting local verification and durable storage.
+/// Acceptance is bounded to five minutes or the access-token lifetime.
+/// Expired values are dropped by the host on its next operation or handle release.
+/// Dropping this value zeroizes its token strings; it never redeems a grant again.
+pub struct IssuedLogin {
+    tokens: Tokens,
+    deadline: Instant,
+    access_deadline: Instant,
+}
+impl IssuedLogin {
+    pub fn new(tokens: Tokens) -> Self {
+        let now = Instant::now();
+        let access_deadline = now + Duration::from_secs(tokens.expires_in.min(86400));
+        let deadline = access_deadline.min(now + Duration::from_secs(300));
+        Self {
+            tokens,
+            deadline,
+            access_deadline,
+        }
+    }
+    pub fn expired(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+    pub fn retryable(error: Error) -> bool {
+        matches!(
+            error,
+            Error::Storage | Error::Transport | Error::SlowDown | Error::Rejected(500..=599)
+        )
+    }
+}
 impl DeviceGrant {
     pub fn poll(&mut self) -> Result<Tokens, Error> {
         let now = Instant::now();
@@ -515,13 +545,30 @@ mod platform_store {
             v.entry.set_password(&bytes).map_err(|_| Error::Storage)
         }
         pub fn accept(&self, tokens: Tokens) -> Result<Session, Error> {
+            self.accept_tokens(&tokens)
+        }
+        /// Retry verification/storage of already-issued credentials, never issuance.
+        pub fn accept_issued(&self, issued: &IssuedLogin) -> Result<Session, Error> {
+            if issued.expired() {
+                return Err(Error::Expired);
+            }
+            let mut session = self.accept_tokens(&issued.tokens)?;
+            session.expires = session.expires.min(
+                issued
+                    .access_deadline
+                    .checked_sub(Duration::from_secs(15))
+                    .unwrap_or_else(Instant::now),
+            );
+            Ok(session)
+        }
+        fn accept_tokens(&self, tokens: &Tokens) -> Result<Session, Error> {
             if tokens.binding != self.binding {
                 return Err(Error::Origin);
             }
             let v = self.vault()?;
-            let identity = self.identity(&tokens)?;
-            self.persist(&v, &identity, &tokens)?;
-            Ok(self.session(identity, &tokens))
+            let identity = self.identity(tokens)?;
+            self.persist(&v, &identity, tokens)?;
+            Ok(self.session(identity, tokens))
         }
         pub fn restore(&self) -> Result<Session, Error> {
             self.rotate(None)
@@ -2105,6 +2152,42 @@ impl Session {
 
 #[cfg(test)]
 mod account_tests {
+    #[test]
+    fn issued_login_retries_only_transient_acceptance_failures() {
+        for error in [
+            Error::Transport,
+            Error::Storage,
+            Error::SlowDown,
+            Error::Rejected(503),
+        ] {
+            assert!(IssuedLogin::retryable(error));
+        }
+        for error in [
+            Error::Origin,
+            Error::Protocol,
+            Error::Denied,
+            Error::Expired,
+            Error::LoginRequired,
+            Error::Rejected(400),
+            Error::Rejected(403),
+        ] {
+            assert!(!IssuedLogin::retryable(error));
+        }
+        let tokens = Tokens {
+            binding: "synthetic".into(),
+            access_token: "access".into(),
+            refresh_token: "refresh".into(),
+            token_type: "Bearer".into(),
+            device_id: uuid::Uuid::new_v4().to_string(),
+            scope: "profile".into(),
+            expires_in: 900,
+        };
+        let mut issued = IssuedLogin::new(tokens);
+        assert!(!issued.expired());
+        assert!(issued.deadline <= Instant::now() + Duration::from_secs(300));
+        issued.deadline = Instant::now();
+        assert!(issued.expired());
+    }
     #[test]
     fn sd_hd_provenance_and_geometry_are_independently_strict() {
         let persona = uuid::Uuid::new_v4();

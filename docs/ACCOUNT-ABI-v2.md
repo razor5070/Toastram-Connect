@@ -32,6 +32,18 @@ Every call takes an object with an op field. The operations and other fields are
 
 Return codes: 0 success, 2 origin/trust policy, 3 protocol/input/handle, 4 transport/TLS, 5 pending, 6 slowdown, 7 denied, 8 expired, 9 login required, 10 revision conflict, 11 no active persona, 12 not found, 13 secure storage, 14 internal failure, 15 quota exhausted, 16 generic resync required. Other HTTP statuses return 1000 plus the status.
 Display only the verification URL and user code returned by authorize. Poll on a monotonic timer, increasing the interval after slowdown. Polling too soon returns pending locally.
+After successful device-token issuance, `poll` retains credentials in memory if
+account verification or secure storage fails with transport (4), slowdown (6),
+storage (13), or HTTP 5xx (1500–1599). A subsequent explicit `poll` retries only
+verification and storage; it never redeems that device grant again. Follow a
+bounded backoff rather than a tight retry loop. The acceptance window is at most
+five minutes and never exceeds the issued access-token lifetime. Terminal errors
+clear retained tokens. Success, a successful new authorization, restore,
+disconnect, forget-local, or releasing the client also discard them. Expired
+credentials are dropped on the next state operation (there is no background timer).
+Closing the client/process loses this recovery state; it is not a crash-recovery
+record. No credentials are exposed through result JSON or logs.
+
 The OS credential store (Windows Credential Manager, macOS Keychain or Linux Secret Service) stores a refresh record bound to issuer, trust configuration, account and device. A per-binding OS file lock serializes rotation.
 A durable marker replaces the predecessor before refresh. After an ambiguous rotation the user signs in again. No predecessor is replayed.
 Forgetting locally cannot guarantee revocation when the server cannot be reached. Use the account portal to revoke in that case.

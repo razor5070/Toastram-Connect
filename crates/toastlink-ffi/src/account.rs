@@ -12,13 +12,14 @@ use std::{
     time::Instant,
 };
 use toastlink_core::account::{
-    AccountClient, Actor, ConversationOp, DeviceGrant, Error, Session, VisualKind,
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Session, VisualKind,
 };
 use uuid::Uuid;
 
 struct State {
     client: AccountClient,
     pending: Option<DeviceGrant>,
+    issued: Option<IssuedLogin>,
     session: Option<Session>,
 }
 enum Object {
@@ -107,6 +108,7 @@ pub unsafe extern "C" fn toast_account_v2_open(data: *const u8, len: usize, out:
             *out = insert(Object::Client(Arc::new(Mutex::new(State {
                 client,
                 pending: None,
+                issued: None,
                 session: None,
             }))))?;
         }
@@ -216,10 +218,16 @@ enum Op {
 }
 impl State {
     fn execute(&mut self, op: Op) -> Result<Value, Error> {
+        if self.issued.as_ref().is_some_and(IssuedLogin::expired)
+            || matches!(&op, Op::Disconnect | Op::ForgetLocal)
+        {
+            self.issued = None;
+        }
         match op {
             Op::Authorize { device_name } => {
                 let grant = self.client.authorize(&device_name)?;
                 let meta = json!({"user_code":grant.user_code,"verification_url":grant.verification_url,"expires_in":grant.deadline.saturating_duration_since(Instant::now()).as_secs(),"interval":grant.interval.as_secs()});
+                self.issued = None;
                 self.pending = Some(grant);
                 return Ok(meta);
             }
@@ -229,19 +237,34 @@ impl State {
             } => {
                 let grant = self.client.authorize_scoped(&device_name, &scopes)?;
                 let meta = json!({"user_code":grant.user_code,"verification_url":grant.verification_url,"expires_in":grant.deadline.saturating_duration_since(Instant::now()).as_secs(),"interval":grant.interval.as_secs()});
+                self.issued = None;
                 self.pending = Some(grant);
                 return Ok(meta);
             }
             Op::Poll => {
-                let grant = self.pending.as_mut().ok_or(Error::Expired)?;
-                let tokens = grant.poll()?;
-                self.pending = None;
-                let session = self.client.accept(tokens)?;
+                if self.issued.is_none() {
+                    let grant = self.pending.as_mut().ok_or(Error::Expired)?;
+                    self.issued = Some(IssuedLogin::new(grant.poll()?));
+                    self.pending = None;
+                }
+                let issued = self.issued.as_ref().ok_or(Error::Expired)?;
+                let result = self.client.accept_issued(issued);
+                let retain = result
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| IssuedLogin::retryable(*e))
+                    && !issued.expired();
+                if !retain {
+                    self.issued = None;
+                }
+                let session = result?;
                 let identity = json!(session.identity());
                 self.session = Some(session);
                 return Ok(identity);
             }
             Op::Restore => {
+                self.issued = None;
+                self.pending = None;
                 self.session = None;
                 let session = self.client.restore()?;
                 let identity = json!(session.identity());
@@ -251,6 +274,7 @@ impl State {
             Op::ForgetLocal => {
                 self.client.forget_local()?;
                 self.pending = None;
+                self.issued = None;
                 self.session = None;
                 return Ok(Value::Null);
             }
@@ -266,6 +290,7 @@ impl State {
                 self.client.forget_device(s.identity())?;
                 self.session = None;
                 self.pending = None;
+                self.issued = None;
                 Value::Null
             }
             Op::ListPersonas => json!(s.personas()?),

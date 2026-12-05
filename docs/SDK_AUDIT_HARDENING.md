@@ -23,9 +23,13 @@ were introduced. Detached responses still use conservative token binding.
 1. Persist an issued refresh successor in an explicit pending-verification record
    before `/me`; recover verification without replaying its predecessor. Define
    crash and keyring-write failure behavior and test each boundary first.
-2. Retain device-grant tokens when local acceptance fails after issuance, with
-   bounded lifetime and explicit cancellation. Distinguish safe polling failures
-   from ambiguous issuance; honor server retry timing where available.
+2. Completed in the second pass: retain issued device-grant tokens in memory
+   after transient verification/storage failure, with an acceptance deadline and
+   cancellation cleanup. Public ABI TLS tests inject repeated `/me` 503s,
+   terminal 401s and access expiration, checking no token-endpoint replay.
+   Still pending: distinguish safe polling failures before issuance from ambiguous
+   issuance; honor server retry timing where available. Process-crash recovery
+   of issued-but-unaccepted device tokens is not implemented.
 3. Model vault contention separately from permanent storage failure, without
    stranding a consumed grant or blocking callers indefinitely.
 4. Introduce logical session continuity for detached requests. A stale 401 must
