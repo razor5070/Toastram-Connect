@@ -191,3 +191,19 @@ Windows job builds the locked dependency graph, runs the disposable TLS
 tests, and retains the DLL, MSVC import library, CLI and account ABI header
 as a commit-specific artifact only after successful validation. It does
 not deploy, publish a release, or modify any live account.
+
+
+## Shared application service design (draft, December 2, 2026)
+
+See [Connect review](docs/APPLICATION_SERVICES_DRAFT.md) and the canonical
+`ToastRAM/docs/SHARED_PLUGIN_CONTRACT_DRAFT.md`. The proposal adds generic
+authenticated service transport while preserving existing account/enrollment
+interfaces. Accent-only Settings Sync is the first planned consumer. Core
+functions precede avatar work and any 3D renderer. This is design documentation,
+not a claim that service endpoints or a new ABI are implemented.
+
+Overall scheduling follows the older Desktop roadmap: distribution/setup,
+existing integrations, continuity, orchestration, remote workers and controlled
+autonomy first. Implement only a demonstrated shared-service prerequisite early;
+do not make the newer application-plugin host or Settings Sync a dependency of
+all existing Desktop work. See the linked Connect review for the unified order.
