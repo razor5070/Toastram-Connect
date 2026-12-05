@@ -74,6 +74,16 @@ fn valid_scopes(scopes: &[&str]) -> bool {
                 && scopes.contains(&"payload.write")))
 }
 
+// OAuth scopes are a set. Reject malformed or duplicate entries before comparing.
+fn same_scopes(left: &str, right: &str) -> bool {
+    let left: Vec<_> = left.split_whitespace().collect();
+    let right: Vec<_> = right.split_whitespace().collect();
+    valid_scopes(&left)
+        && valid_scopes(&right)
+        && left.len() == right.len()
+        && left.iter().all(|scope| right.contains(scope))
+}
+
 fn origin(raw: &str) -> Result<String, Error> {
     let url = Url::parse(raw).map_err(|_| Error::Origin)?;
     let canonical = url.origin().ascii_serialization();
@@ -417,7 +427,9 @@ impl AccountClient {
                 .bearer_auth(&tokens.access_token),
             200,
         )?;
-        if identity.device_id.to_string() != tokens.device_id || identity.scope != tokens.scope {
+        if identity.device_id.to_string() != tokens.device_id
+            || !same_scopes(&identity.scope, &tokens.scope)
+        {
             return Err(Error::Protocol);
         }
         Ok(identity)
@@ -557,8 +569,8 @@ mod platform_store {
             let prior_scope = stored.scope.as_deref().unwrap_or("profile persona memory");
             if identity.account_id != stored.account_id
                 || identity.device_id != stored.device_id
-                || identity.scope != prior_scope
-                || expected.is_some_and(|i| i.scope != identity.scope)
+                || !same_scopes(&identity.scope, prior_scope)
+                || expected.is_some_and(|i| !same_scopes(&i.scope, &identity.scope))
             {
                 return Err(Error::LoginRequired);
             }
@@ -600,7 +612,8 @@ mod platform_store {
                 return Err(Error::LoginRequired);
             }
             if Instant::now() >= self.expires {
-                *self = self.client.rotate(Some(&self.identity))?;
+                let refreshed = self.client.rotate(Some(&self.identity))?;
+                self.adopt_verified_refresh(refreshed)?;
             }
             Ok(())
         }
@@ -610,6 +623,34 @@ mod platform_store {
 impl Session {
     fn ready(&mut self) -> Result<(), Error> {
         Err(Error::Storage)
+    }
+}
+
+impl Session {
+    /// Carry verified session-local state across credential rotation only when
+    /// issuer, trust binding, owner, device and the complete permission set agree.
+    fn adopt_verified_refresh(&mut self, mut refreshed: Session) -> Result<(), Error> {
+        if self.client.binding != refreshed.client.binding
+            || self.client.config.issuer != refreshed.client.config.issuer
+            || self.identity.account_id != refreshed.identity.account_id
+            || self.identity.device_id != refreshed.identity.device_id
+            || !same_scopes(&self.identity.scope, &refreshed.identity.scope)
+        {
+            return Err(Error::LoginRequired);
+        }
+        refreshed.verified_visual = self.verified_visual.take();
+        refreshed.generic_discovery =
+            self.generic_discovery
+                .take()
+                .and_then(|(discovery, token)| {
+                    // Do not revive discovery that was already stale before rotation.
+                    (token.as_str() == self.access.as_str())
+                        .then(|| (discovery, Zeroizing::new(refreshed.access.to_string())))
+                });
+        refreshed.announcement_epoch = self.announcement_epoch;
+        refreshed.announcement_candidates = std::mem::take(&mut self.announcement_candidates);
+        *self = refreshed;
+        Ok(())
     }
 }
 

@@ -12,8 +12,9 @@ Stable account C ABI v2 symbols/signatures/result handles are retained. Use
 `toast_account_v2_call` with
 `{"op":"conversation","action":"generic_capabilities","args":{}}` first.
 No optional operation is admitted until discovery succeeds for the current
-credential. Capabilities are tied to the access token and discarded on session
-replacement/refresh; explicit rediscovery is required. Missing/disabled discovery
+credential. Capabilities are tied to the access token. Verified refresh preserves
+and rebinds discovery only for the same issuer, trust, account, device and complete
+scope set. Session replacement still requires explicit rediscovery. Missing/disabled discovery
 (404) leaves legacy operations usable. Errors/malformed discovery do not become
 successful capability discovery. No automatic retries, fallback, re-enrollment
 or inference. The host must still intersect server semantics with its own

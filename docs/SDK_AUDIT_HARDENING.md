@@ -1,0 +1,42 @@
+# SDK audit hardening — 2026-12-05
+
+The supplied audit is a static review. These are potential failure cases, not
+incidents reported by the owner. Changes remain on development.
+
+## Completed first pass
+
+- Compare validated OAuth scope sets independently of serialization order.
+  Duplicate, unknown, missing and additional scopes still fail comparison.
+- Preserve verified visual metadata, generic capability discovery and announcement
+  state across a verified refresh of the same issuer, trust binding, account,
+  device and complete scope set. Rebind preserved discovery to the successor access
+  token. Previously stale discovery is discarded.
+- Reject a changed security binding before transferring or replacing current state.
+- Regression tests cover reordered scopes, changed identity/trust/grants, preserved
+  discovery usable by subsequent requests, and stale discovery rejection.
+
+No credential replay, automatic write retry, schema relaxation or server changes
+were introduced. Detached responses still use conservative token binding.
+
+## Remaining reliability work
+
+1. Persist an issued refresh successor in an explicit pending-verification record
+   before `/me`; recover verification without replaying its predecessor. Define
+   crash and keyring-write failure behavior and test each boundary first.
+2. Retain device-grant tokens when local acceptance fails after issuance, with
+   bounded lifetime and explicit cancellation. Distinguish safe polling failures
+   from ambiguous issuance; honor server retry timing where available.
+3. Model vault contention separately from permanent storage failure, without
+   stranding a consumed grant or blocking callers indefinitely.
+4. Introduce logical session continuity for detached requests. A stale 401 must
+   never erase a successor token or spuriously require browser approval. Unknown
+   write outcomes must remain uncertain and use receipt reconciliation.
+5. Review pairing redemption recovery and explicit corrupt-profile/trust recovery.
+   Do not bypass trust validation or silently discard unrelated credentials.
+6. Qualify supported operating systems and toolchains, fixture expiration,
+   bounded-copy locking, documentation and remaining input-validation findings.
+
+The existing pre-transmission `rotating` marker is intentionally unchanged in
+this pass. Transport errors, HTTP 429 and HTTP 503 alone do not prove that a
+refresh token was not consumed. Removing that safeguard without a recovery
+protocol could replay a single-use credential.

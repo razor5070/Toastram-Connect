@@ -1657,6 +1657,66 @@ mod session_tests {
         }
     }
     #[test]
+    fn verified_refresh_preserves_discovery_and_rebinds_its_token() {
+        let mut current = session();
+        current.announcement_epoch = 7;
+        let mut refreshed = session();
+        refreshed.access = Zeroizing::new("rotated-only".into());
+        refreshed.identity.scope = ALL_SCOPES
+            .iter()
+            .rev()
+            .copied()
+            .collect::<Vec<_>>()
+            .join(" ");
+        current.adopt_verified_refresh(refreshed).unwrap();
+        assert_eq!(current.announcement_epoch, 7);
+        assert_eq!(
+            current.generic_discovery.as_ref().unwrap().1.as_str(),
+            "rotated-only"
+        );
+        assert!(current
+            .conversation_request(ConversationOp::GenericSyncState, Map::new())
+            .is_ok());
+    }
+    #[test]
+    fn refresh_rejects_changed_security_binding_without_mutating_current_session() {
+        for field in 0..5 {
+            let mut current = session();
+            let mut refreshed = session();
+            match field {
+                0 => refreshed.client.binding = "other-trust".into(),
+                1 => refreshed.client.config.issuer = "https://other.invalid".into(),
+                2 => refreshed.identity.account_id = u(99),
+                3 => refreshed.identity.device_id = u(99),
+                _ => refreshed.identity.scope = "profile persona memory".into(),
+            }
+            assert!(matches!(
+                current.adopt_verified_refresh(refreshed),
+                Err(Error::LoginRequired)
+            ));
+            assert_eq!(current.access.as_str(), "synthetic-only");
+            assert!(current.generic_discovery.is_some());
+        }
+    }
+    #[test]
+    fn refresh_does_not_revive_stale_discovery() {
+        let mut current = session();
+        current.generic_discovery.as_mut().unwrap().1 = Zeroizing::new("obsolete".into());
+        current.adopt_verified_refresh(session()).unwrap();
+        assert!(current.generic_discovery.is_none());
+    }
+    #[test]
+    fn scope_comparison_is_order_independent_but_strict() {
+        assert!(same_scopes(
+            "profile persona memory",
+            "memory profile persona"
+        ));
+        assert!(!same_scopes("profile persona", "profile persona memory"));
+        assert!(!same_scopes("profile persona", "profile persona persona"));
+        assert!(!same_scopes("profile mystery", "mystery profile"));
+        assert!(!same_scopes("", ""));
+    }
+    #[test]
     fn exact_allowlisted_requests_have_no_lease_and_preserve_operation_id() {
         let mut s = session();
         let args = json!({"operation_id":u(6),"record_id":u(8),"persona_id":u(3),"conversation_id":null,"record_type":"example.plugin","record_version":1,"payload":{"protocol_version":1,"blocks":[{"kind":"core.text","version":1,"required":true,"data":{"text":"synthetic"}}],"extensions":{}}});
