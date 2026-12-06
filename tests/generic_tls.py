@@ -61,10 +61,11 @@ def uid(n):
 
 
 SCOPES = ["profile", "persona", "conversation.read", "conversation.write", "conversation.generate", "conversation.delete", "payload.read", "payload.write", "payload.delete", "conversation.checkpoint.read", "conversation.checkpoint.write"]
+READ_SCOPES = ["profile", "persona", "conversation.read", "payload.read", "conversation.checkpoint.read"]
 PAYLOAD = {"protocol_version": 1, "blocks": [{"kind": "core.text", "version": 1, "required": True, "data": {"text": "synthetic"}}], "extensions": {}}
 CAPS = {"capabilities": {"protocol_versions": [1], "block_types": ["core.text@1", "core.tool_call@1", "core.tool_result@1"], "checkpoint_formats": ["core.context@1"]}, "features": ["generic_messages", "application_records", "context_checkpoints", "generic_changes", "generic_write_receipts"], "limits": {"request_bytes": 9437184, "response_bytes": 9437184, "payload_bytes": 1048576, "blocks": 256, "depth": 32, "extensions": 64, "namespace_bytes": 128, "coverage_records": 4096, "content_page": 4, "metadata_page": 100}, "coverage_algorithm": "toastram.context-coverage.v1", "payload_commitment_algorithm": "toastram.salted-jcs-sha256.v1", "sync_strategy": "separate_cursor_poll_v1", "content_crypto": "server-aes256gcm-v1", "granted_scopes": SCOPES}
 BASE = "/v1/auth/conversations/generic"
-state = {"devices": {}, "grants": {}, "receipts": {}, "records": {}, "checkpoints": {}, "cursor": 0, "writes": 0, "drop_next": False}
+state = {"devices": {}, "grants": {}, "receipts": {}, "records": {}, "checkpoints": {}, "cursor": 0, "writes": 0, "drop_next": False, "device_scopes": {}, "checkpoint_receipt_requests": 0}
 
 
 class Server(http.server.BaseHTTPRequestHandler):
@@ -114,11 +115,21 @@ class Server(http.server.BaseHTTPRequestHandler):
         if not dev:
             return self.send(401, {"error": "invalid_token"})
         if path == "/v1/auth/me":
-            return self.send(200, {"account_id": uid(1), "device_id": dev, "username": "fixture", "scope": " ".join(SCOPES)})
+            return self.send(200, {"account_id": uid(1), "device_id": dev, "username": "fixture", "scope": " ".join(state["device_scopes"][dev])})
         if path == BASE + "/capabilities":
             if self.delayed(path):
                 return
-            return self.send(200, {"result": CAPS}, chunked=True)
+            return self.send(200, {"result": {**CAPS, "granted_scopes": state["device_scopes"][dev]}}, chunked=True)
+        if path == BASE + "/checkpoints/receipt":
+            state["checkpoint_receipt_requests"] += 1
+            if "conversation.checkpoint.write" not in state["device_scopes"][dev]:
+                return self.send(403, {"error": "insufficient_scope"})
+            entry = state["receipts"].get(q["operation_id"])
+            if entry is None:
+                return self.send(200, {"result": None})
+            if entry["actor"] != dev or entry["resource"]["conversation_id"] != q["conversation_id"]:
+                return self.send(403, {"error": "access_denied"})
+            return self.send(200, {"result": entry["response"]})
         if path == BASE + "/sync-state":
             if self.delayed(path):
                 return
@@ -144,10 +155,11 @@ class Server(http.server.BaseHTTPRequestHandler):
         data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         path = self.path
         if path == "/v1/auth/device":
-            assert data["scopes"] == SCOPES
+            assert data["scopes"] in (SCOPES, READ_SCOPES)
             code = secrets.token_urlsafe(24)
             dev = uid(2) if not state["grants"] else uid(20 + len(state["grants"]))
             state["grants"][code] = dev
+            state["device_scopes"][dev] = data["scopes"]
             return self.send(200, {"device_code": code, "user_code": "ABCD-EFGH", "verification_uri": origin + "/device", "verification_uri_complete": origin + "/device?code=ABCD-EFGH", "expires_in": 30, "interval": 1})
         if path == "/v1/auth/token":
             token = secrets.token_urlsafe(32)
@@ -161,7 +173,7 @@ class Server(http.server.BaseHTTPRequestHandler):
             state["devices"][token] = dev
             refresh = secrets.token_urlsafe(32)
             state.setdefault("refresh_tokens", {})[refresh] = dev
-            return self.send(200, {"access_token": token, "refresh_token": refresh, "device_id": dev, "token_type": "Bearer", "expires_in": state.pop("next_ttl", 900), "scope": " ".join(SCOPES)})
+            return self.send(200, {"access_token": token, "refresh_token": refresh, "device_id": dev, "token_type": "Bearer", "expires_in": state.pop("next_ttl", 900), "scope": " ".join(state["device_scopes"][dev])})
         dev = self.device()
         if not dev:
             return self.send(401, {"error": "invalid_token"})
@@ -240,7 +252,24 @@ with tempfile.TemporaryDirectory() as tmp:
         assert op(first, "generic_receipt", {"operation_id": uid(6)})["receipt"] is None
         op(first, "record_create", request, expected=10)
         checkpoint = {"operation_id": uid(10), "conversation_id": uid(4), "checkpoint_id": uid(5), "source_revision": 2, "source_head_id": uid(7), "coverage": [{"message_id": uid(7), "sequence": 1, "record_version": 1}], "coverage_commitment": "5747884bc3ffabcb941ec8fd0b194f0cb200e576957703d82ccd567260d704b7", "dependencies": [], "format": "core.context@1", "payload": PAYLOAD, "payload_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "payload_commitment": "5dcb3850a6bb1a2430b664efdb46adb224dd2b4bff749fb1869b751d2d2a24ca"}
-        ack = op(first, "checkpoint_create", checkpoint)
+        reader = invoke(open_client, [], {"origin": origin, "ca_pem": ca[1].public_bytes(pem).decode()})
+        clients.append(reader)
+        account(reader, "authorize_scoped", device_name="read-only receipt fixture", scopes=READ_SCOPES)
+        time.sleep(5.1)
+        account(reader, "poll")
+        op(reader, "generic_capabilities")
+        query = {"conversation_id": uid(4), "operation_id": uid(10)}
+        before = state["checkpoint_receipt_requests"]
+        op(reader, "checkpoint_receipt", query, expected=7)
+        assert state["checkpoint_receipt_requests"] == before  # SDK denies before HTTP
+        assert op(first, "checkpoint_receipt", query) is None
+        state["drop_next"] = True
+        writes = state["writes"]
+        op(first, "checkpoint_create", checkpoint, expected=4)
+        assert state["writes"] == writes + 1
+        ack = op(first, "checkpoint_receipt", query)
+        assert state["writes"] == writes + 1  # recovery never repeats the mutation
+        op(second, "checkpoint_receipt", query, expected=7)
         assert ack["binding"]["device_id"] == uid(2)
         assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] == ack
         deleted = op(first, "checkpoint_delete", {"operation_id": uid(11), "conversation_id": uid(4), "checkpoint_id": uid(5), "confirm": "DELETE"})

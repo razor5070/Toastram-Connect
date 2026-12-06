@@ -290,7 +290,7 @@ impl ConversationOp {
             ),
             Self::CheckpointReceipt => (
                 "/generic/checkpoints/receipt",
-                "conversation.checkpoint.read",
+                "conversation.checkpoint.write",
                 false,
                 &["conversation_id", "operation_id"],
                 &["conversation_id", "operation_id"],
@@ -1366,6 +1366,32 @@ mod tests {
                 "profile persona payload.read payload.write"
             )
             .is_ok());
+    }
+    #[test]
+    fn checkpoint_receipt_requires_write_grant_and_recovers_bound_receipt() {
+        let args = json!({"conversation_id":u(4),"operation_id":u(6)});
+        let read_only =
+            "profile persona conversation.read payload.read conversation.checkpoint.read";
+        assert_eq!(
+            ConversationOp::CheckpointReceipt
+                .authorize_generic(args.as_object().unwrap(), read_only),
+            Err(Error::Denied)
+        );
+        assert!(ConversationOp::CheckpointReceipt
+            .authorize_generic(args.as_object().unwrap(), &scope())
+            .is_ok());
+        let expectation = expected(ConversationOp::CheckpointReceipt, args);
+        assert!(expectation
+            .validate(ConversationOp::CheckpointReceipt, &receipt())
+            .is_ok());
+        assert!(expectation
+            .validate(ConversationOp::CheckpointReceipt, &Value::Null)
+            .is_ok());
+        let mut foreign = receipt();
+        foreign["binding"]["device_id"] = json!(u(99));
+        assert!(expectation
+            .validate(ConversationOp::CheckpointReceipt, &foreign)
+            .is_err());
     }
     #[test]
     fn nineteen_actions_have_fixed_same_origin_paths() {

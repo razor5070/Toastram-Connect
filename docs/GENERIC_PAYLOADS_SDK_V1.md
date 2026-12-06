@@ -4,7 +4,9 @@ Implemented on development against ToastRAM commit b5ca2e4, document
 `docs/GENERIC_PAYLOADS_HTTP_V1.md` revision 2. Ownership: GPT implements server;
 Codex implements SDK and subsequent Desktop work. No server/Desktop code changes
 or production deployment belong to this SDK stage. Actual server interoperability
-is pending GPT's implementation and disposable end-to-end qualification.
+remains pending disposable SDK/server end-to-end qualification. Server candidate
+qualification baseline is now 512a971; see GENERIC_SERVER_INTEROP.md for the
+prepared staging-only runner and provisioning handoff.
 
 ## Implemented interface and scope
 
@@ -135,3 +137,11 @@ append/fork, deletion/transitive lineage, crash/ACK recovery, nonce/restore,
 legacy feeds and plugin authorization; reconcile discrepancies and pin a tested
 contract revision. V1 preserves existing encryption/access controls and makes no
 privileged-operator unreadability claim. Client-held custody remains V2 work.
+
+### Checkpoint receipt permission alignment
+
+Checkpoint receipt recovery (`checkpoint_receipt`, HTTP GET) requires
+`conversation.checkpoint.write`, matching server baseline `512a971`. Read-only
+checkpoint access does not confer operation receipt recovery. Existing scope
+dependencies, actor binding and no-automatic-replay behavior remain unchanged.
+See [disposable server interop](GENERIC_SERVER_INTEROP.md) for the next gate.
