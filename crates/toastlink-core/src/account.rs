@@ -1050,6 +1050,17 @@ impl Visuals {
     }
 }
 
+fn valid_profile_png(bytes: &[u8]) -> bool {
+    bytes.len() >= 33
+        && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        && &bytes[12..16] == b"IHDR"
+        && u32::from_be_bytes(bytes[8..12].try_into().unwrap()) == 13
+        && (1..=512).contains(&u32::from_be_bytes(bytes[16..20].try_into().unwrap()))
+        && (1..=512).contains(&u32::from_be_bytes(bytes[20..24].try_into().unwrap()))
+        && bytes[24] == 8
+        && bytes[25] == 6
+}
+
 #[derive(serde::Serialize, Deserialize)]
 pub struct Persona {
     pub id: uuid::Uuid,
@@ -1057,6 +1068,10 @@ pub struct Persona {
     pub profile: String,
     pub state: String,
     pub revision: u64,
+    #[serde(default)]
+    pub photo_revision: u64,
+    #[serde(default)]
+    pub photo_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
 }
@@ -1172,6 +1187,62 @@ impl Session {
             .api::<OnePersona>(&format!("personas/{id}"), None, 200)?
             .persona)
     }
+    /// Independent owner-authorized profile photo. Does not select a persona.
+    pub fn persona_photo(&mut self, id: uuid::Uuid, sha256: &str) -> Result<Vec<u8>, Error> {
+        use sha2::{Digest, Sha256};
+        if !visual_hash(sha256) {
+            return Err(Error::Protocol);
+        }
+        self.ready()?;
+        let response = self
+            .client
+            .client
+            .get(format!(
+                "{}/v1/auth/personas/{id}/photo",
+                self.client.issuer()
+            ))
+            .bearer_auth(&*self.access)
+            .send()
+            .map_err(|_| Error::Transport)?;
+        match response.status().as_u16() {
+            200 => (),
+            401 => {
+                zeroize::Zeroize::zeroize(&mut *self.access);
+                return Err(Error::LoginRequired);
+            }
+            404 => return Err(Error::NotFound),
+            status => return Err(Error::Rejected(status)),
+        }
+        const MAX: usize = 2_097_152;
+        let etag = format!("\"{sha256}\"");
+        if response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            != Some("image/png")
+            || response
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                != Some(etag.as_str())
+            || response.content_length().is_some_and(|n| n > MAX as u64)
+        {
+            return Err(Error::Protocol);
+        }
+        let mut bytes = Vec::new();
+        response
+            .take((MAX + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Transport)?;
+        if bytes.len() > MAX
+            || format!("{:x}", Sha256::digest(&bytes)) != sha256
+            || !valid_profile_png(&bytes)
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(bytes)
+    }
+
     /// Read-only canonical account metadata; never consult legacy adapter identity.
     pub fn visuals(&mut self, id: uuid::Uuid) -> Result<Visuals, Error> {
         self.verified_visual = None;
@@ -2696,5 +2767,28 @@ mod account_tests {
             json!({"id":uuid::Uuid::new_v4(),"profile":"","name":"","revision":1,"state":"blank"});
         let p: Persona = serde_json::from_value(value).unwrap();
         assert!(p.name.is_empty() && p.profile.is_empty() && p.active.is_none());
+    }
+}
+
+#[cfg(test)]
+mod profile_photo_tests {
+    use super::*;
+    #[test]
+    fn bounded_profile_geometry_and_optional_metadata() {
+        let p: Persona = serde_json::from_value(serde_json::json!({"id":uuid::Uuid::nil(),"name":"p","profile":"","state":"initialized","revision":1})).unwrap();
+        assert_eq!(p.photo_revision, 0);
+        assert!(p.photo_sha256.is_none());
+        let mut png = vec![0u8; 33];
+        png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        png[8..12].copy_from_slice(&13u32.to_be_bytes());
+        png[12..16].copy_from_slice(b"IHDR");
+        png[16..20].copy_from_slice(&512u32.to_be_bytes());
+        png[20..24].copy_from_slice(&512u32.to_be_bytes());
+        png[24] = 8;
+        png[25] = 6;
+        assert!(valid_profile_png(&png));
+        png[16..20].copy_from_slice(&513u32.to_be_bytes());
+        assert!(!valid_profile_png(&png));
+        assert!(!valid_profile_png(&png[..24]));
     }
 }

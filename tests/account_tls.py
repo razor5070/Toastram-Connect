@@ -119,6 +119,9 @@ class Server(http.server.BaseHTTPRequestHandler):
             return self.send(200, {"persona": persona})
         if self.path.endswith("/personas/active"):
             return self.send(200, {"persona": persona})
+        if self.path == "/v1/auth/personas/"+persona["id"]+"/photo":
+            body=photo_bytes+(b"changed" if state.get("bad_photo") else b"")
+            self.send_response(200);self.send_header("Content-Type","image/png");self.send_header("ETag",'"'+photo_hash+'"');self.send_header("Content-Length",str(len(body)));self.end_headers();self.wfile.write(body);return
         visual_base="/v1/auth/personas/"+persona["id"]+"/visuals"
         if self.path == visual_base:
             return self.send(200, {"visuals":state.get("visual_metadata", visual_metadata)})
@@ -254,12 +257,14 @@ class Server(http.server.BaseHTTPRequestHandler):
 
 rows = {}
 device, memory, device_secret = uid(), uid(), token()
-persona = dict(id=uid(), name="", profile="", state="blank", revision=1)
+persona = dict(id=uid(), name="", profile="", state="blank", revision=1, photo_revision=0, photo_sha256=None)
 visual_bytes=base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2uoAAAAASUVORK5CYII=")
 visual_hash=hashlib.sha256(visual_bytes).hexdigest()
 def png_chunk(kind, data):
     return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind+data))
 # Valid RGBA PNG with a private ancillary chunk to exercise the full 8 MiB transfer.
+photo_bytes=b"\x89PNG\r\n\x1a\n"+png_chunk(b"IHDR",struct.pack(">IIBBBBB",1,1,8,6,0,0,0))+png_chunk(b"IDAT",zlib.compress(b"\x00\xff\x00\x00\xff"))+png_chunk(b"IEND",b"")
+photo_hash=hashlib.sha256(photo_bytes).hexdigest()
 atlas_header = b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", struct.pack(">IIBBBBB",2448,1440,8,6,0,0,0))
 atlas_data = png_chunk(b"IDAT", zlib.compress((b"\0"+b"\x01\x02\x03\xff"*2448)*1440))
 atlas_end = png_chunk(b"IEND", b"")
@@ -423,6 +428,13 @@ with tempfile.TemporaryDirectory() as tmp:
         state["visual_metadata"]=broken
         operation(client,"visuals",3,persona_id=persona["id"])
         state.pop("visual_metadata")
+        photo=operation(client,"persona_photo",persona_id=persona["id"],sha256=photo_hash)
+        assert base64.b64decode(photo["data_base64"],validate=True)==photo_bytes
+        operation(client,"persona_photo",3,persona_id=persona["id"],sha256="0"*64)
+        state["bad_photo"]=True
+        operation(client,"persona_photo",3,persona_id=persona["id"],sha256=photo_hash)
+        state["bad_photo"]=False
+        operation(client,"persona_photo",12,persona_id=uid(),sha256=photo_hash)
         visual_args=dict(persona_id=persona["id"],kind="avatar",sha256=visual_hash,mime="image/png")
         result=operation(client,"visual_asset",**visual_args)
         assert base64.b64decode(result["data_base64"],validate=True)==visual_bytes

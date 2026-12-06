@@ -151,6 +151,10 @@ enum Op {
     Visuals {
         persona_id: Uuid,
     },
+    PersonaPhoto {
+        persona_id: Uuid,
+        sha256: String,
+    },
     VisualAsset {
         persona_id: Uuid,
         kind: VisualKind,
@@ -298,6 +302,10 @@ impl State {
             Op::ActivePersona => json!(s.active_persona()?),
             Op::Persona { persona_id } => json!(s.persona(persona_id)?),
             Op::Visuals { persona_id } => json!(s.visuals(persona_id)?),
+            Op::PersonaPhoto { persona_id, sha256 } => {
+                let bytes = s.persona_photo(persona_id, &sha256)?;
+                json!({"sha256":sha256,"mime":"image/png","data_base64":STANDARD.encode(bytes)})
+            }
             Op::VisualAsset {
                 persona_id,
                 kind,
