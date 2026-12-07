@@ -14,7 +14,7 @@ class ManifestTests(unittest.TestCase):
         self.root = tempfile.TemporaryDirectory()
         self.addCleanup(self.root.cleanup)
         self.path = pathlib.Path(self.root.name) / "fixture.json"
-        self.fixture = {"disposable_run_id":str(uuid.uuid4()), "server_commit":"512a971",
+        self.fixture = {"disposable_run_id":str(uuid.uuid4()), "server_commit":"8bb4770eb33ff3cde7a8e4a56947e32f4d830f3a",
             "origin":"https://127.0.0.1:49123", "ca_pem":"-----BEGIN CERTIFICATE-----\nfixture",
             "expires_at":(dt.datetime.now(dt.timezone.utc)+dt.timedelta(minutes=30)).isoformat(),
             "features":sorted(FEATURES), "account_id":str(uuid.uuid4()), "persona_id":str(uuid.uuid4()),

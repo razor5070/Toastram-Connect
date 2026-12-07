@@ -19,8 +19,8 @@ WRITE = READ + ["conversation.write", "payload.write", "conversation.checkpoint.
 def load_fixture(path):
     fixture = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
     uuid.UUID(fixture["disposable_run_id"])
-    if fixture["server_commit"] != "512a971":
-        raise ValueError("Fixture must pin the qualified server baseline 512a971")
+    if fixture["server_commit"] != "8bb4770eb33ff3cde7a8e4a56947e32f4d830f3a":
+        raise ValueError("Fixture must pin the qualified server baseline 8bb4770eb33ff3cde7a8e4a56947e32f4d830f3a")
     origin = urlsplit(fixture["origin"])
     if (origin.scheme != "https" or origin.hostname not in ("127.0.0.1", "localhost", "::1")
             or origin.username or origin.password or origin.path or origin.query or origin.fragment or not origin.port):
@@ -80,11 +80,17 @@ class SDK:
     def op(self, client, action, args=None, expected=0):
         return self.invoke(self.call, [client], {"op": "conversation", "action": action, "args": args or {}}, expected)
 
-    def enroll(self, fixture, scopes, clients):
+    def enroll(self, fixture, scopes, clients, *, approve=None):
         client = self.invoke(self.open, [], {"origin": fixture["origin"], "ca_pem": fixture["ca_pem"]}, decode=False)
         clients.append(client)
-        grant = self.account(client, "authorize_scoped", device_name="SDK disposable interop " + fixture["disposable_run_id"], scopes=scopes)
-        print("Approve only this disposable test device:", grant["verification_url"], flush=True)
+        role = "writer" if set(scopes) == set(WRITE) else "reader"
+        name = "SDK disposable interop " + fixture["disposable_run_id"] + " " + role
+        grant = self.account(client, "authorize_scoped", device_name=name, scopes=scopes)
+        if approve is None:
+            print("Approve only this disposable test device:", grant["verification_url"], flush=True)
+        else:
+            # Fixture owner verifies the exact fresh grant name and scopes.
+            approve(grant, name, tuple(scopes))
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             time.sleep(max(5, grant.get("interval", 5)))
@@ -115,10 +121,16 @@ def main():
         return
     if not options.dll:
         parser.error("--execute requires --dll")
-    sdk, clients = SDK(options.dll), []
+    run(options.fixture, options.dll)
+
+
+def run(fixture_path, dll, *, approve=None):
+    """Execute the same validated public ABI path for CLI and private CI."""
+    fixture = load_fixture(fixture_path)
+    sdk, clients = SDK(dll), []
     try:
-        writer = sdk.enroll(fixture, WRITE, clients)
-        reader = sdk.enroll(fixture, READ, clients)
+        writer = sdk.enroll(fixture, WRITE, clients, approve=approve)
+        reader = sdk.enroll(fixture, READ, clients, approve=approve)
         for client in clients:
             caps = sdk.op(client, "generic_capabilities")
             assert set(caps["features"]) == FEATURES  # application records must not be advertised
