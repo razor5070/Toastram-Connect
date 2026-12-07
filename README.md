@@ -229,3 +229,7 @@ and owner-upload provenance, the exact 576x720 HD cells and metadata-pinned
 64 MiB atlas reads. SD stays compatible. Existing ABI symbols remain unchanged;
 sprites-only host buffers must accommodate the larger base64 result. This is
 SDK compatibility work, not server deployment or installer publication.
+
+## Near-term cryptographic agility review
+
+See [the coordinated SDK roadmap](docs/CRYPTO_AGILITY_ROADMAP.md) for the owner-approved late December / early January design review. No cryptographic changes are implemented by this entry.
