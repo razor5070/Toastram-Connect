@@ -38,3 +38,23 @@ plugin ecosystem. Existing continuity protocol work does not depend on that host
 Bring forward only the shared service primitives actually needed by an earlier
 milestone; Settings Sync remains the first application-plugin reference, not a
 new prerequisite for all Desktop work.
+
+## Android dual-mode and Remote Link (2026-12-07)
+
+Owner-approved roadmap: ToastRAM development,
+`docs/REMOTE_LINK_ANDROID_ROADMAP.md` (d15aa44). Native Android can operate
+independently through existing account/SDK interfaces or attach to a running
+Desktop session. Remote Link and Screen Capture are independently enabled
+optional plugins. Connect owns authenticated device discovery, scoped session
+attachment, request/status/cancel, ordered snapshot/delta delivery and bounded
+attachment transport, not inference or arbitrary remote execution. Transfer
+actual image bytes and validated metadata for native Android rendering, not
+screen mirroring, clipboard or prompt injection. Distinct grants and explicit
+pairing, revocation, idempotency, reconnect reconciliation, host approval
+binding and ephemeral sensitive attachments are required. Memory scopes do
+not grant remote control. Evaluate direct private-network vs self-hosted
+relay transport; align sensitive payload encryption with crypto agility review.
+Reuse existing services where compatible; no wire schema/ABI freeze yet.
+Independent Android first, then read-only attachment, scoped interaction and
+Screen Capture. Preserve existing delivery priorities and ABI compatibility.
+No implementation or deployment authorized by this roadmap entry.
