@@ -92,3 +92,41 @@ SD/unpinned sprites remain 8 MiB, portraits 2 MiB. Host result copying for sprit
 must allow base64 overhead (89,478,488 bytes at the HD maximum); use a bounded
 96 MiB allowance for that operation only, keeping other limits unchanged.
 See [HD compatibility](AVATAR_HD_COMPATIBILITY.md) for trust and fallback rules.
+
+
+## Optional Dreaming V1
+
+Server scheduling remains independent from the Desktop. New device grants
+may explicitly request `dreaming.read` (requires profile/persona) and
+`dreaming.control` (also requires memory and dreaming.read). Existing scopes
+and default authorization are unchanged. The device login must be renewed
+with explicit consent for these additional scopes; do not escalate silently.
+
+The existing `toast_account_v2_call` entry point accepts two additive JSON ops:
+
+```json
+{"op":"dreaming_status","persona_id":"00000000-0000-4000-8000-000000000001"}
+{"op":"dreaming_control","persona_id":"00000000-0000-4000-8000-000000000001","enabled":false,"expected_revision":"00000000-0000-0000-0000-000000000000","operation_id":"00000000-0000-4000-8000-000000000002"}
+```
+
+Both return the typed server status (version 1, persona_id, enabled, configured,
+config_revision, status, run_id, last_started_ms, observed_ms, scanned, saved,
+error_code, last_control_id). Nullable fields are explicitly present. Status
+is disabled/queued/idle/processing/error. Error codes are fixed non-private
+categories. No source messages, model name, tokens or memory text.
+See ToastRAM `docs/DREAMING.md` for the exact HTTP contract.
+
+The SDK checks scope, requested persona and control receipt before exposing a
+result. Use the returned config_revision for a new explicit action; a mismatch
+is error 10. Error 7 means insufficient permission, 9 requires login, 12
+means unavailable/not found, 1409 can mean a model must be configured in
+the account portal. Unsupported routes are not equivalent to disabled.
+No automatic mutation retries. After a transport error read status and compare
+last_control_id with the original operation ID. Only the latest receipt is kept.
+
+The operations use existing finite account HTTPS calls and result handles.
+Run them off the UI thread; normal ABI session serialization applies. Use
+connection/persona generation fencing and stale-status expiry in the host.
+Poll at most every 15 seconds and back off on failures. An optional local
+plugin cannot acquire new scopes or override the user's authorization.
+There is no Dreaming evidence lookup or application-plugin adapter yet.

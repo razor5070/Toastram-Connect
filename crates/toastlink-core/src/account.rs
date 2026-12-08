@@ -14,6 +14,9 @@ mod announcements;
 mod generic;
 pub use announcements::{AnnouncementRequest, AnnouncementResponse};
 pub use generic::{GenericDiscovery, GenericLimits};
+#[path = "dreaming.rs"]
+mod dreaming;
+pub use dreaming::{DreamingErrorCode, DreamingState, DreamingStatus};
 
 pub const HOSTED_ORIGIN: &str = "https://accounts.raznet.online";
 const GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -51,6 +54,8 @@ const ALL_SCOPES: &[&str] = &[
     "payload.delete",
     "conversation.checkpoint.read",
     "conversation.checkpoint.write",
+    "dreaming.read",
+    "dreaming.control",
 ];
 
 fn valid_scopes(scopes: &[&str]) -> bool {
@@ -64,6 +69,9 @@ fn valid_scopes(scopes: &[&str]) -> bool {
         && (!scopes.contains(&"conversation.write") || scopes.contains(&"conversation.read"))
         && (!(scopes.contains(&"conversation.generate") || scopes.contains(&"conversation.delete"))
             || scopes.contains(&"conversation.write"))
+        && (!scopes.contains(&"dreaming.read") || scopes.contains(&"persona"))
+        && (!scopes.contains(&"dreaming.control")
+            || (scopes.contains(&"dreaming.read") && scopes.contains(&"memory")))
         && (!scopes.contains(&"payload.read") || scopes.contains(&"persona"))
         && (!scopes.contains(&"payload.write") || scopes.contains(&"payload.read"))
         && (!scopes.contains(&"payload.delete") || scopes.contains(&"payload.write"))

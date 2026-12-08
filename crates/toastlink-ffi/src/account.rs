@@ -145,6 +145,15 @@ enum Op {
     ForgetLocal,
     ListPersonas,
     ActivePersona,
+    DreamingStatus {
+        persona_id: Uuid,
+    },
+    DreamingControl {
+        persona_id: Uuid,
+        enabled: bool,
+        expected_revision: Uuid,
+        operation_id: Uuid,
+    },
     Persona {
         persona_id: Uuid,
     },
@@ -300,6 +309,13 @@ impl State {
             }
             Op::ListPersonas => json!(s.personas()?),
             Op::ActivePersona => json!(s.active_persona()?),
+            Op::DreamingStatus { persona_id } => json!(s.dreaming_status(persona_id)?),
+            Op::DreamingControl {
+                persona_id,
+                enabled,
+                expected_revision,
+                operation_id,
+            } => json!(s.dreaming_control(persona_id, enabled, expected_revision, operation_id)?),
             Op::Persona { persona_id } => json!(s.persona(persona_id)?),
             Op::Visuals { persona_id } => json!(s.visuals(persona_id)?),
             Op::PersonaPhoto { persona_id, sha256 } => {
