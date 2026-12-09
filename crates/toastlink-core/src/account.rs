@@ -1166,7 +1166,16 @@ impl Session {
         self.ready()?;
         let url = format!("{}/v1/auth/{path}", self.client.issuer());
         let req = if let Some(data) = body {
-            self.client.client.post(url).json(&data)
+            let raw = serde_json::to_vec(&data).map_err(|_| Error::Protocol)?;
+            // The client-wide 20 s limit is too short for large bodies (full
+            // conversation history in `prepare`, evidence uploads) on slow links.
+            let timeout = upload_timeout(raw.len());
+            self.client
+                .client
+                .post(url)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(raw)
+                .timeout(timeout)
         } else {
             self.client.client.get(url)
         };
@@ -1580,6 +1589,11 @@ impl Session {
 }
 
 const CONVERSATION_MAX: usize = 9 * 1024 * 1024;
+
+/// 20 s base plus 1 s per 64 KiB of request body, capped at 2 minutes.
+fn upload_timeout(bytes: usize) -> Duration {
+    Duration::from_secs((20 + (bytes / (64 * 1024)) as u64).min(120))
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationOp {
