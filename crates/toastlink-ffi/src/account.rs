@@ -145,14 +145,19 @@ enum Op {
     ForgetLocal,
     ListPersonas,
     ActivePersona,
-    DreamingStatus {
-        persona_id: Uuid,
+    // Generic plugin services (ToastRAM SHARED_PLUGIN_CONTRACT_DRAFT.md).
+    ServiceDiscovery {},
+    ServiceCall {
+        service: String,
+        operation: String,
+        version: u32,
+        persona_id: Option<Uuid>,
+        args: serde_json::Map<String, Value>,
+        operation_id: Option<Uuid>,
     },
-    DreamingControl {
-        persona_id: Uuid,
-        enabled: bool,
-        expected_revision: Uuid,
-        operation_id: Uuid,
+    ServiceEvents {
+        cursor: Option<String>,
+        wait_ms: u64,
     },
     Persona {
         persona_id: Uuid,
@@ -309,13 +314,6 @@ impl State {
             }
             Op::ListPersonas => json!(s.personas()?),
             Op::ActivePersona => json!(s.active_persona()?),
-            Op::DreamingStatus { persona_id } => json!(s.dreaming_status(persona_id)?),
-            Op::DreamingControl {
-                persona_id,
-                enabled,
-                expected_revision,
-                operation_id,
-            } => json!(s.dreaming_control(persona_id, enabled, expected_revision, operation_id)?),
             Op::Persona { persona_id } => json!(s.persona(persona_id)?),
             Op::Visuals { persona_id } => json!(s.visuals(persona_id)?),
             Op::PersonaPhoto { persona_id, sha256 } => {
@@ -473,6 +471,43 @@ pub unsafe extern "C" fn toast_account_v2_call(
                     .as_mut()
                     .ok_or(Error::LoginRequired)?
                     .finish_announcement(response)?
+            }
+            // Built under the lock, sent without it: an events long-poll must
+            // not block other calls on the same account handle.
+            Op::ServiceDiscovery {} | Op::ServiceCall { .. } | Op::ServiceEvents { .. } => {
+                let request = {
+                    let mut state = client.lock().map_err(|_| Error::Storage)?;
+                    let session = state.session.as_mut().ok_or(Error::LoginRequired)?;
+                    match op {
+                        Op::ServiceDiscovery {} => session.service_discovery_request()?,
+                        Op::ServiceCall {
+                            service,
+                            operation,
+                            version,
+                            persona_id,
+                            args,
+                            operation_id,
+                        } => session.service_call_request(
+                            &service,
+                            &operation,
+                            version,
+                            persona_id,
+                            args,
+                            operation_id,
+                        )?,
+                        Op::ServiceEvents { cursor, wait_ms } => {
+                            session.service_events_request(cursor, wait_ms)?
+                        }
+                        _ => return Err(Error::Protocol),
+                    }
+                };
+                let response = request.wait();
+                let mut state = client.lock().map_err(|_| Error::Storage)?;
+                state
+                    .session
+                    .as_mut()
+                    .ok_or(Error::LoginRequired)?
+                    .finish_service(response)?
             }
             other => client.lock().map_err(|_| Error::Storage)?.execute(other)?,
         };

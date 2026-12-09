@@ -1,6 +1,9 @@
 # Shared application services — Connect review
 
-Status: design draft, December 2, 2026. No new endpoint or ABI is implemented.
+Status: design draft, December 2, 2026. Update 2026-12-08: the generic plugin
+service pathway (discovery, call, events) is specified in the canonical
+contract below and implemented as SDK ops `service_discovery`, `service_call`
+and `service_events` (see ACCOUNT-ABI-v2.md, Plugin services V1).
 
 The canonical cross-project proposal is
 [ToastRAM's shared plugin contract draft](../../ToastRAM/docs/SHARED_PLUGIN_CONTRACT_DRAFT.md).

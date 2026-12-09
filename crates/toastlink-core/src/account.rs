@@ -14,9 +14,9 @@ mod announcements;
 mod generic;
 pub use announcements::{AnnouncementRequest, AnnouncementResponse};
 pub use generic::{GenericDiscovery, GenericLimits};
-#[path = "dreaming.rs"]
-mod dreaming;
-pub use dreaming::{DreamingErrorCode, DreamingState, DreamingStatus};
+#[path = "services.rs"]
+mod services;
+pub use services::{ServiceRequest, ServiceResponse};
 
 pub const HOSTED_ORIGIN: &str = "https://accounts.raznet.online";
 const GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -54,24 +54,21 @@ const ALL_SCOPES: &[&str] = &[
     "payload.delete",
     "conversation.checkpoint.read",
     "conversation.checkpoint.write",
-    "dreaming.read",
-    "dreaming.control",
 ];
+const MAX_SCOPES: usize = 64;
 
+// Server plugins register namespaced scopes (`<service>.<name>`). Their
+// dependencies are enforced by the server; the SDK knows no plugin names.
 fn valid_scopes(scopes: &[&str]) -> bool {
     !scopes.is_empty()
-        && scopes.len() <= ALL_SCOPES.len()
-        && scopes
-            .iter()
-            .enumerate()
-            .all(|(i, s)| ALL_SCOPES.contains(s) && !scopes[..i].contains(s))
+        && scopes.len() <= MAX_SCOPES
+        && scopes.iter().enumerate().all(|(i, s)| {
+            (ALL_SCOPES.contains(s) || services::plugin_scope(s)) && !scopes[..i].contains(s)
+        })
         && scopes.contains(&"profile")
         && (!scopes.contains(&"conversation.write") || scopes.contains(&"conversation.read"))
         && (!(scopes.contains(&"conversation.generate") || scopes.contains(&"conversation.delete"))
             || scopes.contains(&"conversation.write"))
-        && (!scopes.contains(&"dreaming.read") || scopes.contains(&"persona"))
-        && (!scopes.contains(&"dreaming.control")
-            || (scopes.contains(&"dreaming.read") && scopes.contains(&"memory")))
         && (!scopes.contains(&"payload.read") || scopes.contains(&"persona"))
         && (!scopes.contains(&"payload.write") || scopes.contains(&"payload.read"))
         && (!scopes.contains(&"payload.delete") || scopes.contains(&"payload.write"))
@@ -130,12 +127,19 @@ fn receive_bounded<T: DeserializeOwned>(
         return Err(Error::Protocol);
     }
     if status != expected {
-        #[derive(Deserialize)]
-        struct Failure {
-            error: String,
-        }
-        let failure = serde_json::from_slice::<Failure>(&bytes).ok();
-        return Err(match (status, failure.as_ref().map(|f| f.error.as_str())) {
+        return Err(failure_error(status, &bytes));
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)
+}
+
+fn failure_error(status: u16, bytes: &[u8]) -> Error {
+    #[derive(Deserialize)]
+    struct Failure {
+        error: String,
+    }
+    let failure = serde_json::from_slice::<Failure>(bytes).ok();
+    {
+        match (status, failure.as_ref().map(|f| f.error.as_str())) {
             (400, Some("authorization_pending")) => Error::Pending,
             (400 | 429, Some("slow_down")) => Error::SlowDown,
             (400, Some("access_denied")) => Error::Denied,
@@ -148,9 +152,8 @@ fn receive_bounded<T: DeserializeOwned>(
             (409, Some("no_active_persona")) => Error::NoActivePersona,
             (404, _) => Error::NotFound,
             _ => Error::Rejected(status),
-        });
+        }
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)
 }
 
 #[derive(Deserialize, Clone)]

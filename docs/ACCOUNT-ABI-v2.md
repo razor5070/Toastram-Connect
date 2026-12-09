@@ -94,39 +94,36 @@ must allow base64 overhead (89,478,488 bytes at the HD maximum); use a bounded
 See [HD compatibility](AVATAR_HD_COMPATIBILITY.md) for trust and fallback rules.
 
 
-## Optional Dreaming V1
+## Plugin services V1
 
-Server scheduling remains independent from the Desktop. New device grants
-may explicitly request `dreaming.read` (requires profile/persona) and
-`dreaming.control` (also requires memory and dreaming.read). Existing scopes
-and default authorization are unchanged. The device login must be renewed
-with explicit consent for these additional scopes; do not escalate silently.
+Generic transport for optional ToastRAM server plugins, specified by ToastRAM
+`docs/SHARED_PLUGIN_CONTRACT_DRAFT.md`. The SDK contains no plugin-specific
+operations or types; a plugin's schema lives in the server plugin and in the
+client that supports it. Dreaming is the first such service.
 
-The existing `toast_account_v2_call` entry point accepts two additive JSON ops:
+Plugin scopes are namespaced `<service>.<name>` (two lowercase identifiers,
+not a core namespace). The SDK accepts them in `authorize_scoped`; the server
+enforces their dependencies. Presets never gain plugin scopes; request them
+only after explicit user opt-in, which renews the device login.
 
 ```json
-{"op":"dreaming_status","persona_id":"00000000-0000-4000-8000-000000000001"}
-{"op":"dreaming_control","persona_id":"00000000-0000-4000-8000-000000000001","enabled":false,"expected_revision":"00000000-0000-0000-0000-000000000000","operation_id":"00000000-0000-4000-8000-000000000002"}
+{"op":"service_discovery"}
+{"op":"service_call","service":"dreaming","operation":"status","version":1,"persona_id":"UUID","args":{},"operation_id":null}
+{"op":"service_events","cursor":null,"wait_ms":10000}
 ```
 
-Both return the typed server status (version 1, persona_id, enabled, configured,
-config_revision, status, run_id, last_started_ms, observed_ms, scanned, saved,
-error_code, last_control_id). Nullable fields are explicitly present. Status
-is disabled/queued/idle/processing/error. Error codes are fixed non-private
-categories. No source messages, model name, tokens or memory text.
-See ToastRAM `docs/DREAMING.md` for the exact HTTP contract.
+- `service_discovery` returns the server document (version 1, services,
+  operations, scopes, `granted`, `min_interval_ms`, conflict reasons).
+- `service_call` returns `{"outcome":"ok","result":{...}}` or, for a declared
+  409, `{"outcome":"conflict","reason":"..."}`. The host generates
+  `operation_id` for mutating operations; the SDK never retries. Transport
+  error (4) on a mutation is uncertain: read state and reconcile.
+- `service_events` long-polls up to 25 s and returns
+  `{"cursor","reset","events"}`; events are invalidation hints only.
 
-The SDK checks scope, requested persona and control receipt before exposing a
-result. Use the returned config_revision for a new explicit action; a mismatch
-is error 10. Error 7 means insufficient permission, 9 requires login, 12
-means unavailable/not found, 1409 can mean a model must be configured in
-the account portal. Unsupported routes are not equivalent to disabled.
-No automatic mutation retries. After a transport error read status and compare
-last_control_id with the original operation ID. Only the latest receipt is kept.
-
-The operations use existing finite account HTTPS calls and result handles.
-Run them off the UI thread; normal ABI session serialization applies. Use
-connection/persona generation fencing and stale-status expiry in the host.
-Poll at most every 15 seconds and back off on failures. An optional local
-plugin cannot acquire new scopes or override the user's authorization.
-There is no Dreaming evidence lookup or application-plugin adapter yet.
+All three are sent without holding the account session lock and never rotate
+or invalidate credentials. Error codes: 7 insufficient scope, 9 login
+required, 12 service unavailable or unsupported version, 6 slow down or
+stream busy, 3 malformed response, 1000+status otherwise. Request body at most
+16 KiB, response at most 65 KiB. Older servers answer 404 (12): treat as
+unavailable, never as disabled.
