@@ -132,12 +132,41 @@ fn receive_bounded<T: DeserializeOwned>(
     serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)
 }
 
+std::thread_local! {
+    static LAST_FAILURE: std::cell::RefCell<Option<(u16, Option<String>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Forget this thread's last server failure (before a new ABI call).
+pub fn clear_last_failure() {
+    LAST_FAILURE.with(|f| *f.borrow_mut() = None);
+}
+
+/// This thread's last server failure: HTTP status and the server's own
+/// `error` string when it is a short identifier (never free text).
+pub fn last_failure() -> Option<(u16, Option<String>)> {
+    LAST_FAILURE.with(|f| f.borrow().clone())
+}
+
+fn record_failure(status: u16, error: Option<&str>) {
+    let error = error
+        .filter(|e| {
+            !e.is_empty()
+                && e.len() <= 64
+                && e.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        })
+        .map(str::to_owned);
+    LAST_FAILURE.with(|f| *f.borrow_mut() = Some((status, error)));
+}
+
 fn failure_error(status: u16, bytes: &[u8]) -> Error {
     #[derive(Deserialize)]
     struct Failure {
         error: String,
     }
     let failure = serde_json::from_slice::<Failure>(bytes).ok();
+    record_failure(status, failure.as_ref().map(|f| f.error.as_str()));
     {
         match (status, failure.as_ref().map(|f| f.error.as_str())) {
             (400, Some("authorization_pending")) => Error::Pending,
@@ -146,7 +175,7 @@ fn failure_error(status: u16, bytes: &[u8]) -> Error {
             (400, Some("expired_token")) => Error::Expired,
             (400, Some("invalid_grant")) | (401, _) => Error::LoginRequired,
             (409, Some("revision_conflict" | "conflict")) => Error::Conflict,
-            (409, Some("quota_exhausted")) => Error::Quota,
+            (409, Some("quota_exhausted")) | (507, Some("storage_full")) => Error::Quota,
             (403, _) => Error::Denied,
             (429, _) => Error::SlowDown,
             (409, Some("no_active_persona")) => Error::NoActivePersona,
@@ -1590,6 +1619,136 @@ impl Session {
         }
         Ok(value)
     }
+    /// Persona Studio rev 4 (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 1).
+    /// NotFound or Rejected(503) means a legacy server: context v1 only.
+    pub fn persona_capabilities(&mut self) -> Result<serde_json::Value, Error> {
+        let value: serde_json::Value = self.api("personas/capabilities", None, 200)?;
+        if !value["persona_context_versions"]
+            .as_array()
+            .is_some_and(|v| v.iter().all(serde_json::Value::is_u64))
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(value)
+    }
+    /// Context v2 (section 2): the base for the system prompt plus the
+    /// knowledge relevant to `query`. Send only to a server that lists 2.
+    pub fn persona_context_v2(
+        &mut self,
+        id: uuid::Uuid,
+        query: &str,
+        knowledge_budget_tokens: Option<u32>,
+    ) -> Result<serde_json::Value, Error> {
+        if query.chars().count() > PERSONA_CONTEXT_MAX_QUERY
+            || knowledge_budget_tokens.is_some_and(|b| b > PERSONA_CONTEXT_MAX_BUDGET)
+        {
+            return Err(Error::Protocol);
+        }
+        let mut body = json!({"version": 2, "query": query});
+        if let Some(budget) = knowledge_budget_tokens {
+            body["knowledge_budget_tokens"] = json!(budget);
+        }
+        let value: serde_json::Value =
+            self.api(&format!("personas/{id}/context"), Some(body), 200)?;
+        persona_runtime_shape(&value, id, &["base", "knowledge", "revisions", "character"])?;
+        if value["version"] != json!(2)
+            || !value["base"]["text"].is_string()
+            || !value["knowledge"].is_array()
+            || !value["revisions"].is_object()
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(value)
+    }
+    /// The persona card (section 7).
+    pub fn persona_card(&mut self, id: uuid::Uuid) -> Result<serde_json::Value, Error> {
+        let value: serde_json::Value = self.api(&format!("personas/{id}/card"), None, 200)?;
+        persona_runtime_shape(&value, id, &["name", "revisions"])?;
+        Ok(value)
+    }
+    /// The offline cache (section 8). With `if_cache_key`, an unchanged
+    /// persona answers `{"unchanged": true, "cache_key": ...}`.
+    pub fn persona_offline(
+        &mut self,
+        id: uuid::Uuid,
+        if_cache_key: Option<&str>,
+    ) -> Result<serde_json::Value, Error> {
+        if if_cache_key.is_some_and(|k| !cache_key(k)) {
+            return Err(Error::Protocol);
+        }
+        self.ready()?;
+        let url = format!("{}/v1/auth/personas/{id}/offline", self.client.issuer());
+        let mut request = self.client.client.get(url).bearer_auth(&*self.access);
+        if let Some(key) = if_cache_key {
+            request = request.header(reqwest::header::IF_NONE_MATCH, format!("\"{key}\""));
+        }
+        let response = request.send().map_err(|_| Error::Transport)?;
+        let status = response.status().as_u16();
+        let mut bytes = Zeroizing::new(Vec::new());
+        response
+            .take((PERSONA_OFFLINE_MAX + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Transport)?;
+        if bytes.len() > PERSONA_OFFLINE_MAX {
+            return Err(Error::Protocol);
+        }
+        if status == 304 {
+            return match if_cache_key {
+                Some(key) => Ok(json!({"unchanged": true, "cache_key": key})),
+                None => Err(Error::Protocol),
+            };
+        }
+        if status != 200 {
+            let error = failure_error(status, &bytes);
+            if error == Error::LoginRequired {
+                zeroize::Zeroize::zeroize(&mut *self.access);
+            }
+            return Err(error);
+        }
+        let value: serde_json::Value =
+            serde_json::from_slice(&bytes).map_err(|_| Error::Protocol)?;
+        persona_runtime_shape(&value, id, &["cache", "cache_key"])?;
+        if !value["cache_key"].as_str().is_some_and(cache_key)
+            || !matches!(value["cache"].as_str(), Some("allowed" | "off"))
+            || (value["cache"] == "allowed"
+                && (!value["base"]["text"].is_string() || !value["categories"].is_array()))
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(value)
+    }
+    /// Report this device's model and context window (section 6). Write.
+    pub fn report_context_window(
+        &mut self,
+        model: &str,
+        context_window: u32,
+        tokenizer: Option<&str>,
+    ) -> Result<serde_json::Value, Error> {
+        let model_chars = model.trim().chars().count();
+        if !(1..=200).contains(&model_chars)
+            || !(1024..=2_000_000).contains(&context_window)
+            || tokenizer.is_some_and(|t| {
+                !t.bytes()
+                    .next()
+                    .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    || t.len() > 40
+                    || !t.bytes().all(|b| {
+                        b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b)
+                    })
+            })
+        {
+            return Err(Error::Protocol);
+        }
+        let mut body = json!({"model": model, "context_window": context_window});
+        if let Some(name) = tokenizer {
+            body["tokenizer"] = json!(name);
+        }
+        let value: serde_json::Value = self.api("runtime/context-window", Some(body), 200)?;
+        if value["stored"] != json!(true) || !value["window"].is_u64() {
+            return Err(Error::Protocol);
+        }
+        Ok(value)
+    }
     pub fn prepare_with_retrieval_mode(
         &mut self,
         persona: Option<uuid::Uuid>,
@@ -1655,6 +1814,33 @@ fn persona_studio_shape(
     let map = value.as_object().ok_or(Error::Protocol)?;
     if map.get("persona_id").and_then(serde_json::Value::as_str) != Some(id.to_string().as_str())
         || !map.get("studio").is_some_and(serde_json::Value::is_boolean)
+        || !keys.iter().all(|k| map.contains_key(*k))
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(())
+}
+
+const PERSONA_OFFLINE_MAX: usize = 4 * 1024 * 1024;
+
+/// `profile.sheet.base.cache_policy`: four decimal revisions.
+fn cache_key(key: &str) -> bool {
+    let parts: Vec<&str> = key.split('.').collect();
+    parts.len() == 4
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && p.len() <= 18 && p.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Rev 4 runtime responses: an object for the requested persona with the
+/// named keys. Content is passed through unchanged.
+fn persona_runtime_shape(
+    value: &serde_json::Value,
+    id: uuid::Uuid,
+    keys: &[&str],
+) -> Result<(), Error> {
+    let map = value.as_object().ok_or(Error::Protocol)?;
+    if map.get("persona_id").and_then(serde_json::Value::as_str) != Some(id.to_string().as_str())
         || !keys.iter().all(|k| map.contains_key(*k))
     {
         return Err(Error::Protocol);
@@ -2456,6 +2642,43 @@ impl Session {
             .bearer_auth(&*self.access)
             .timeout(Duration::from_secs(30));
         Ok(ConversationEventRequest { request, after })
+    }
+}
+
+#[cfg(test)]
+mod studio_rev4_tests {
+    use super::*;
+    #[test]
+    fn cache_keys_and_failure_detail() {
+        assert!(cache_key("1.0.0.0") && cache_key("32.58.5.2"));
+        for bad in ["", "1.2.3", "1.2.3.4.5", "1..3.4", "a.b.c.d", "1.2.3.-4"] {
+            assert!(!cache_key(bad), "{bad}");
+        }
+        clear_last_failure();
+        assert_eq!(last_failure(), None);
+        assert_eq!(
+            failure_error(507, br#"{"error":"storage_full"}"#),
+            Error::Quota
+        );
+        assert_eq!(last_failure(), Some((507, Some("storage_full".into()))));
+        assert_eq!(failure_error(507, b"{}"), Error::Rejected(507));
+        assert_eq!(last_failure(), Some((507, None)));
+        // Only short identifiers pass; free text never does.
+        failure_error(400, br#"{"error":"Bad thing: secret"}"#);
+        assert_eq!(last_failure(), Some((400, None)));
+        assert_eq!(
+            failure_error(403, br#"{"error":"insufficient_scope"}"#),
+            Error::Denied
+        );
+        assert_eq!(
+            last_failure(),
+            Some((403, Some("insufficient_scope".into())))
+        );
+        let id = uuid::Uuid::new_v4();
+        let ok = json!({"persona_id": id.to_string(), "name": "Wren", "revisions": {}});
+        assert!(persona_runtime_shape(&ok, id, &["name", "revisions"]).is_ok());
+        assert!(persona_runtime_shape(&ok, uuid::Uuid::new_v4(), &[]).is_err());
+        assert!(persona_runtime_shape(&ok, id, &["base"]).is_err());
     }
 }
 

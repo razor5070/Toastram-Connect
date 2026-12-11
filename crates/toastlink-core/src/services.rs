@@ -131,6 +131,7 @@ fn interpret(kind: Kind, status: u16, bytes: &[u8]) -> Result<Value, Error> {
         }
         // A declared conflict is a definite outcome, not a transport failure.
         409 if kind == Kind::Call => {
+            super::record_failure(409, Some("conflict"));
             let value = parsed()?;
             let map = object(&value, &["error", "reason"]).ok_or(Error::Conflict)?;
             match (map["error"].as_str(), map["reason"].as_str()) {
@@ -147,6 +148,7 @@ fn interpret(kind: Kind, status: u16, bytes: &[u8]) -> Result<Value, Error> {
             .as_deref()
             == Some("unsupported_version") =>
         {
+            super::record_failure(400, Some("unsupported_version"));
             Err(Error::NotFound)
         }
         _ => Err(failure_error(status, bytes)),

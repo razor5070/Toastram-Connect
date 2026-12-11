@@ -31,6 +31,11 @@ Every call takes an object with an op field. The operations and other fields are
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
 | persona_studio | persona_id | published Persona Studio version, or `studio: false` for a simple persona |
 | persona_context | persona_id, query, optional budget_tokens (0–8000), optional examples (0–12) | core text plus relevant sections and examples |
+| persona_context (v2) | persona_id, query, version 2, optional knowledge_budget_tokens (0–8000) | base plus relevant knowledge (Persona Studio rev 4) |
+| persona_capabilities | | server capabilities, or 12 (legacy server) |
+| persona_card | persona_id | persona card |
+| persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
+| report_context_window | model, context_window (1024–2000000), optional tokenizer | `{"stored":true,"window":N}` (write) |
 
 `persona_studio` and `persona_context` need the `persona` scope and a server
 with Persona Studio enabled (ToastRAM `docs/PERSONA_STUDIO.md`); otherwise they
@@ -39,6 +44,30 @@ return 12 (not found) and the host keeps using `{[persona]}` in `prepare`.
 selected `sections` and `examples` in the host's own trusted prompt and omit
 the `{[persona]}` tag. Content is passed through unchanged; the SDK checks only
 the request bounds, the persona id and the response shape.
+
+Persona Studio revision 4 (ToastRAM `docs/PERSONA_STUDIO_V4_API.md`, the
+contract Desktop follows): call `persona_capabilities` first; 12 or 1503
+means a legacy server, so keep context v1. Send `version: 2` only to a
+server whose `persona_context_versions` lists 2. v1 fields (`budget_tokens`,
+`examples`) and the v2 field (`knowledge_budget_tokens`) are never mixed
+(3). `persona_offline` sends `if_cache_key` as `If-None-Match`; an
+unchanged persona returns `unchanged: true`. Persona change hints arrive on
+`service_events` as events with `"service":"persona"` and the persona's
+current cache key as `revision`. A memory save at the account's storage
+limit returns 15, the same code as other quota errors; the error detail
+below tells them apart.
+
+**Error detail.** `int32_t toast_account_v2_last_error(uint64_t client,
+uint64_t* result)` returns, for the calling thread, the detail of its last
+failed `toast_account_v2_call` on that client:
+`{"code":N,"http_status":S,"error":"..."}`. `http_status` and `error` are
+null when the failure was local; `error` is the server's own short error
+identifier (for example `storage_full`, `insufficient_scope`,
+`persona_not_found`) and never free text, credentials or content. After a
+successful call the result is `null`. Details are kept per client and per
+thread, so concurrent workers never see each other's; releasing the client
+drops the calling thread's detail. Copy and release the result as usual;
+an unknown or non-client handle returns 3.
 
 Return codes: 0 success, 2 origin/trust policy, 3 protocol/input/handle, 4 transport/TLS, 5 pending, 6 slowdown, 7 denied, 8 expired, 9 login required, 10 revision conflict, 11 no active persona, 12 not found, 13 secure storage, 14 internal failure, 15 quota exhausted, 16 generic resync required, 17 stale session result (reconcile rather than sign in or automatically replay). Other HTTP statuses return 1000 plus the status.
 Display only the verification URL and user code returned by authorize. Poll on a monotonic timer, increasing the interval after slowdown. Polling too soon returns pending locally.

@@ -75,6 +75,29 @@ fn serialize_result(result: &Value, visual: bool) -> Result<Vec<u8>, Error> {
     serde_json::to_writer(&mut bytes, result).map_err(|_| Error::Protocol)?;
     Ok(bytes)
 }
+std::thread_local! {
+    // Per calling thread, per client handle (contract section 11).
+    static LAST_ERRORS: std::cell::RefCell<HashMap<u64, Vec<u8>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+fn remember(handle: u64, code: i32) {
+    LAST_ERRORS.with(|errors| {
+        let mut errors = errors.borrow_mut();
+        if code == 0 {
+            errors.remove(&handle);
+            return;
+        }
+        let (status, server) = match toastlink_core::account::last_failure() {
+            Some((status, error)) => (json!(status), json!(error)),
+            None => (Value::Null, Value::Null),
+        };
+        if let Ok(bytes) =
+            serde_json::to_vec(&json!({"code": code, "http_status": status, "error": server}))
+        {
+            errors.insert(handle, bytes);
+        }
+    });
+}
 fn boundary(f: impl FnOnce() -> Result<(), Error>) -> i32 {
     catch_unwind(AssertUnwindSafe(f))
         .map(|r| r.err().map_or(0, error))
@@ -241,9 +264,38 @@ enum Op {
     PersonaContext {
         persona_id: Uuid,
         query: String,
+        version: Option<u8>,
         budget_tokens: Option<u32>,
         examples: Option<u8>,
+        knowledge_budget_tokens: Option<u32>,
     },
+    // Persona Studio rev 4 (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 11).
+    PersonaCapabilities {},
+    PersonaCard {
+        persona_id: Uuid,
+    },
+    PersonaOffline {
+        persona_id: Uuid,
+        if_cache_key: Option<String>,
+    },
+    ReportContextWindow {
+        model: String,
+        context_window: u32,
+        tokenizer: Option<String>,
+    },
+}
+/// Context v1 takes budget_tokens/examples, v2 knowledge_budget_tokens; never mixed.
+fn context_version(
+    version: Option<u8>,
+    budget_tokens: Option<u32>,
+    examples: Option<u8>,
+    knowledge_budget_tokens: Option<u32>,
+) -> Result<u8, Error> {
+    match version {
+        None | Some(1) if knowledge_budget_tokens.is_none() => Ok(1),
+        Some(2) if budget_tokens.is_none() && examples.is_none() => Ok(2),
+        _ => Err(Error::Protocol),
+    }
 }
 impl State {
     fn execute(&mut self, op: Op) -> Result<Value, Error> {
@@ -416,9 +468,27 @@ impl State {
             Op::PersonaContext {
                 persona_id,
                 query,
+                version,
                 budget_tokens,
                 examples,
-            } => s.persona_context(persona_id, &query, budget_tokens, examples)?,
+                knowledge_budget_tokens,
+            } => {
+                match context_version(version, budget_tokens, examples, knowledge_budget_tokens)? {
+                    1 => s.persona_context(persona_id, &query, budget_tokens, examples)?,
+                    _ => s.persona_context_v2(persona_id, &query, knowledge_budget_tokens)?,
+                }
+            }
+            Op::PersonaCapabilities {} => s.persona_capabilities()?,
+            Op::PersonaCard { persona_id } => s.persona_card(persona_id)?,
+            Op::PersonaOffline {
+                persona_id,
+                if_cache_key,
+            } => s.persona_offline(persona_id, if_cache_key.as_deref())?,
+            Op::ReportContextWindow {
+                model,
+                context_window,
+                tokenizer,
+            } => s.report_context_window(&model, context_window, tokenizer.as_deref())?,
             _ => return Err(Error::Protocol),
         })
     }
@@ -436,7 +506,8 @@ pub unsafe extern "C" fn toast_account_v2_call(
     unsafe {
         *out = 0;
     }
-    boundary(|| {
+    toastlink_core::account::clear_last_failure();
+    let code = boundary(|| {
         // Only conversation requests may use the expanded history payload limit.
         if data.is_null() || len == 0 || len > 9 * 1024 * 1024 + 4096 {
             return Err(Error::Protocol);
@@ -532,6 +603,34 @@ pub unsafe extern "C" fn toast_account_v2_call(
             *out = insert(Object::Bytes(serialize_result(&result, visual_result)?))?;
         }
         Ok(())
+    });
+    remember(handle, code);
+    code
+}
+/// Detail of this thread's last failed call on `handle`:
+/// `{"code","http_status","error"}`, or null after a success.
+#[no_mangle]
+pub unsafe extern "C" fn toast_account_v2_last_error(handle: u64, out: *mut u64) -> i32 {
+    if out.is_null() {
+        return 3;
+    }
+    unsafe {
+        *out = 0;
+    }
+    boundary(|| {
+        if !matches!(
+            OBJECTS.lock().map_err(|_| Error::Storage)?.get(&handle),
+            Some(Object::Client(_))
+        ) {
+            return Err(Error::Protocol);
+        }
+        let bytes = LAST_ERRORS
+            .with(|errors| errors.borrow().get(&handle).cloned())
+            .unwrap_or_else(|| b"null".to_vec());
+        unsafe {
+            *out = insert(Object::Bytes(bytes))?;
+        }
+        Ok(())
     })
 }
 /// Long-poll one finite SSE notification without holding the account session lock.
@@ -604,6 +703,7 @@ pub unsafe extern "C" fn toast_account_v2_copy(
 }
 #[no_mangle]
 pub extern "C" fn toast_account_v2_release(handle: u64) -> i32 {
+    LAST_ERRORS.with(|errors| errors.borrow_mut().remove(&handle));
     boundary(|| {
         OBJECTS
             .lock()
@@ -706,6 +806,96 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<Op>(bad).is_err());
         }
+    }
+    #[test]
+    fn studio_rev4_ops_parse_strictly() {
+        let persona = Uuid::new_v4();
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_context","persona_id":persona,
+                "query":"x","version":2,"knowledge_budget_tokens":1200})),
+            Ok(Op::PersonaContext {
+                version: Some(2),
+                knowledge_budget_tokens: Some(1200),
+                ..
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_capabilities"})),
+            Ok(Op::PersonaCapabilities {})
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_card","persona_id":persona})),
+            Ok(Op::PersonaCard { persona_id }) if persona_id == persona
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_offline","persona_id":persona,
+                "if_cache_key":"1.2.3.4"})),
+            Ok(Op::PersonaOffline {
+                if_cache_key: Some(_),
+                ..
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"report_context_window","model":"qwen3:8b",
+                "context_window":32768})),
+            Ok(Op::ReportContextWindow {
+                context_window: 32768,
+                tokenizer: None,
+                ..
+            })
+        ));
+        for bad in [
+            json!({"op":"persona_capabilities","persona_id":persona}),
+            json!({"op":"persona_card"}),
+            json!({"op":"persona_offline","persona_id":persona,"etag":"x"}),
+            json!({"op":"report_context_window","model":"m"}),
+            json!({"op":"report_context_window","model":"m","context_window":-1}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","version":300}),
+        ] {
+            assert!(serde_json::from_value::<Op>(bad).is_err());
+        }
+        assert_eq!(context_version(None, Some(10), Some(1), None), Ok(1));
+        assert_eq!(context_version(Some(1), None, None, None), Ok(1));
+        assert_eq!(context_version(Some(2), None, None, Some(500)), Ok(2));
+        assert_eq!(context_version(Some(2), None, None, None), Ok(2));
+        for (v, b, e, k) in [
+            (Some(2), Some(10), None, None),
+            (Some(2), None, Some(1), None),
+            (Some(1), None, None, Some(5)),
+            (None, None, None, Some(5)),
+            (Some(3), None, None, None),
+        ] {
+            assert_eq!(context_version(v, b, e, k), Err(Error::Protocol));
+        }
+    }
+    #[test]
+    fn last_error_is_per_thread_and_per_client() {
+        let stored = |handle| LAST_ERRORS.with(|e| e.borrow().get(&handle).cloned());
+        toastlink_core::account::clear_last_failure();
+        remember(7001, 3);
+        remember(7002, 12);
+        let local: Value = serde_json::from_slice(&stored(7001).unwrap()).unwrap();
+        assert_eq!(
+            local,
+            json!({"code": 3, "http_status": null, "error": null})
+        );
+        assert!(
+            std::thread::spawn(move || LAST_ERRORS.with(|e| e.borrow().get(&7001).is_none()))
+                .join()
+                .unwrap()
+        );
+        remember(7001, 0);
+        assert!(stored(7001).is_none());
+        assert!(stored(7002).is_some());
+        // Only client handles have details.
+        let bytes = insert(Object::Bytes(vec![1])).unwrap();
+        let mut out = 0;
+        assert_eq!(unsafe { toast_account_v2_last_error(bytes, &mut out) }, 3);
+        assert_eq!(
+            unsafe { toast_account_v2_last_error(bytes, std::ptr::null_mut()) },
+            3
+        );
+        assert_eq!(toast_account_v2_release(bytes), 0);
     }
     #[test]
     fn prepare_preserves_legacy_requests_and_accepts_hybrid_mode() {

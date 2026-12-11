@@ -53,6 +53,21 @@ class SDK:
         self.copy.argtypes = [c.c_uint64, c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
         self.release.argtypes = [c.c_uint64]
 
+    def last_error(self, client):
+        """Detail of this thread's last failed call on ``client`` (or None)."""
+        fn = self.dll.toast_account_v2_last_error
+        fn.argtypes = [c.c_uint64, c.POINTER(c.c_uint64)]
+        handle = c.c_uint64()
+        assert fn(client, c.byref(handle)) == 0
+        try:
+            length = c.c_size_t()
+            assert self.copy(handle, None, 0, c.byref(length)) == 0
+            buf = c.create_string_buffer(length.value)
+            assert self.copy(handle, buf, length.value, c.byref(length)) == 0
+            return json.loads(buf.raw)
+        finally:
+            self.release(handle)
+
     def invoke(self, fn, args, value, expected=0, decode=True):
         raw = json.dumps(value).encode()
         handle = c.c_uint64()

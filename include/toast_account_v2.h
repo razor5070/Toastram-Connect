@@ -19,6 +19,10 @@ int32_t toast_account_v2_forget_local(const uint8_t* options, size_t size);
    cursor is an invalidation hint, not an acknowledged change cursor.
    Existing account calls may run while waiting. No automatic retries. */
 int32_t toast_account_v2_conversation_events(uint64_t client, uint64_t after, uint64_t* result);
+/* After a non-zero return: detail of the failed call on this client, from
+   the same thread, as {"code":N,"http_status":S|null,"error":"..."|null};
+   null after a success. Copy and release the result as usual. */
+int32_t toast_account_v2_last_error(uint64_t client, uint64_t* result);
 int32_t toast_account_v2_release(uint64_t handle);
 #ifdef __cplusplus
 }
