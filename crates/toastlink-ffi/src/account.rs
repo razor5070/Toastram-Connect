@@ -234,6 +234,16 @@ enum Op {
         memory_limit: u8,
         retrieval_mode: Option<String>,
     },
+    // Persona Studio (ToastRAM docs/PERSONA_STUDIO.md).
+    PersonaStudio {
+        persona_id: Uuid,
+    },
+    PersonaContext {
+        persona_id: Uuid,
+        query: String,
+        budget_tokens: Option<u32>,
+        examples: Option<u8>,
+    },
 }
 impl State {
     fn execute(&mut self, op: Op) -> Result<Value, Error> {
@@ -402,6 +412,13 @@ impl State {
                 memory_limit,
                 retrieval_mode.as_deref()
             )?),
+            Op::PersonaStudio { persona_id } => s.persona_studio(persona_id)?,
+            Op::PersonaContext {
+                persona_id,
+                query,
+                budget_tokens,
+                examples,
+            } => s.persona_context(persona_id, &query, budget_tokens, examples)?,
             _ => return Err(Error::Protocol),
         })
     }
@@ -656,6 +673,40 @@ mod tests {
     }
 
     use super::*;
+    #[test]
+    fn persona_studio_ops_parse_strictly() {
+        let persona = Uuid::new_v4();
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_studio","persona_id":persona})),
+            Ok(Op::PersonaStudio { persona_id }) if persona_id == persona
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_context","persona_id":persona,
+                                                 "query":"hows the fam"})),
+            Ok(Op::PersonaContext {
+                budget_tokens: None,
+                examples: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_context","persona_id":persona,
+                                                 "query":"x","budget_tokens":1500,"examples":3})),
+            Ok(Op::PersonaContext {
+                budget_tokens: Some(1500),
+                examples: Some(3),
+                ..
+            })
+        ));
+        for bad in [
+            json!({"op":"persona_context","persona_id":persona}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","extra":1}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","examples":300}),
+            json!({"op":"persona_studio","persona_id":"not-a-uuid"}),
+        ] {
+            assert!(serde_json::from_value::<Op>(bad).is_err());
+        }
+    }
     #[test]
     fn prepare_preserves_legacy_requests_and_accepts_hybrid_mode() {
         let mut request = json!({

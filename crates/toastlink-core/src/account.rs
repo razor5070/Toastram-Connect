@@ -1540,6 +1540,56 @@ impl Session {
     ) -> Result<Prepared, Error> {
         self.prepare_with_retrieval_mode(persona, messages, query, limit, None)
     }
+    /// Persona Studio (ToastRAM docs/PERSONA_STUDIO.md): the published
+    /// sectioned persona, read-only. `studio:false` for a simple persona.
+    /// A server without Persona Studio answers NotFound.
+    pub fn persona_studio(&mut self, id: uuid::Uuid) -> Result<serde_json::Value, Error> {
+        let value: serde_json::Value = self.api(&format!("personas/{id}/studio"), None, 200)?;
+        persona_studio_shape(&value, id, &["studio", "profile_revision"])?;
+        Ok(value)
+    }
+    /// Persona Studio selective context: the always-sent core plus the
+    /// sections and examples relevant to `query`, within `budget_tokens`.
+    /// For a simple persona the core is its whole text and nothing else.
+    /// A server without Persona Studio answers NotFound; keep `{[persona]}`.
+    pub fn persona_context(
+        &mut self,
+        id: uuid::Uuid,
+        query: &str,
+        budget_tokens: Option<u32>,
+        examples: Option<u8>,
+    ) -> Result<serde_json::Value, Error> {
+        if query.chars().count() > PERSONA_CONTEXT_MAX_QUERY
+            || budget_tokens.is_some_and(|b| b > PERSONA_CONTEXT_MAX_BUDGET)
+            || examples.is_some_and(|e| e > PERSONA_CONTEXT_MAX_EXAMPLES)
+        {
+            return Err(Error::Protocol);
+        }
+        let mut body = json!({ "query": query });
+        if let Some(budget) = budget_tokens {
+            body["budget_tokens"] = json!(budget);
+        }
+        if let Some(count) = examples {
+            body["examples"] = json!(count);
+        }
+        let value: serde_json::Value =
+            self.api(&format!("personas/{id}/context"), Some(body), 200)?;
+        persona_studio_shape(
+            &value,
+            id,
+            &[
+                "studio", "core", "sections", "examples", "omitted", "semantic",
+            ],
+        )?;
+        if !value["core"].is_string()
+            || !value["sections"].is_array()
+            || !value["examples"].is_array()
+            || !value["omitted"].is_array()
+        {
+            return Err(Error::Protocol);
+        }
+        Ok(value)
+    }
     pub fn prepare_with_retrieval_mode(
         &mut self,
         persona: Option<uuid::Uuid>,
@@ -1589,6 +1639,27 @@ impl Session {
         }
         Ok(found)
     }
+}
+
+const PERSONA_CONTEXT_MAX_QUERY: usize = 4000;
+const PERSONA_CONTEXT_MAX_BUDGET: u32 = 8000;
+const PERSONA_CONTEXT_MAX_EXAMPLES: u8 = 12;
+
+/// Minimal response check: an object for the requested persona, with the
+/// named keys and a boolean `studio`. Content is passed through unchanged.
+fn persona_studio_shape(
+    value: &serde_json::Value,
+    id: uuid::Uuid,
+    keys: &[&str],
+) -> Result<(), Error> {
+    let map = value.as_object().ok_or(Error::Protocol)?;
+    if map.get("persona_id").and_then(serde_json::Value::as_str) != Some(id.to_string().as_str())
+        || !map.get("studio").is_some_and(serde_json::Value::is_boolean)
+        || !keys.iter().all(|k| map.contains_key(*k))
+    {
+        return Err(Error::Protocol);
+    }
+    Ok(())
 }
 
 const CONVERSATION_MAX: usize = 9 * 1024 * 1024;
@@ -2385,6 +2456,25 @@ impl Session {
             .bearer_auth(&*self.access)
             .timeout(Duration::from_secs(30));
         Ok(ConversationEventRequest { request, after })
+    }
+}
+
+#[cfg(test)]
+mod persona_studio_tests {
+    use super::*;
+    #[test]
+    fn persona_studio_shapes() {
+        let id = uuid::Uuid::new_v4();
+        let ok = json!({"persona_id": id.to_string(), "studio": true, "core": "Name: Sona",
+                        "sections": [], "examples": [], "omitted": [], "semantic": "used"});
+        assert!(persona_studio_shape(&ok, id, &["core", "sections"]).is_ok());
+        let other = json!({"persona_id": uuid::Uuid::new_v4().to_string(), "studio": true});
+        assert!(persona_studio_shape(&other, id, &[]).is_err());
+        let no_flag = json!({"persona_id": id.to_string(), "studio": "yes"});
+        assert!(persona_studio_shape(&no_flag, id, &[]).is_err());
+        let missing = json!({"persona_id": id.to_string(), "studio": false});
+        assert!(persona_studio_shape(&missing, id, &["core"]).is_err());
+        assert!(persona_studio_shape(&json!([1]), id, &[]).is_err());
     }
 }
 

@@ -29,6 +29,16 @@ Every call takes an object with an op field. The operations and other fields are
 | search | persona_id, query, limit | memory array |
 | delete_memory | persona_id, memory_id | boolean |
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
+| persona_studio | persona_id | published Persona Studio version, or `studio: false` for a simple persona |
+| persona_context | persona_id, query, optional budget_tokens (0–8000), optional examples (0–12) | core text plus relevant sections and examples |
+
+`persona_studio` and `persona_context` need the `persona` scope and a server
+with Persona Studio enabled (ToastRAM `docs/PERSONA_STUDIO.md`); otherwise they
+return 12 (not found) and the host keeps using `{[persona]}` in `prepare`.
+`persona_context` is read-only and called per message: put `core`, the
+selected `sections` and `examples` in the host's own trusted prompt and omit
+the `{[persona]}` tag. Content is passed through unchanged; the SDK checks only
+the request bounds, the persona id and the response shape.
 
 Return codes: 0 success, 2 origin/trust policy, 3 protocol/input/handle, 4 transport/TLS, 5 pending, 6 slowdown, 7 denied, 8 expired, 9 login required, 10 revision conflict, 11 no active persona, 12 not found, 13 secure storage, 14 internal failure, 15 quota exhausted, 16 generic resync required, 17 stale session result (reconcile rather than sign in or automatically replay). Other HTTP statuses return 1000 plus the status.
 Display only the verification URL and user code returned by authorize. Poll on a monotonic timer, increasing the interval after slowdown. Polling too soon returns pending locally.
