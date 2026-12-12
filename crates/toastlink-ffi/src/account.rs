@@ -12,7 +12,8 @@ use std::{
     time::Instant,
 };
 use toastlink_core::account::{
-    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Session, VisualKind,
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Proposal, Session,
+    VisualKind,
 };
 use uuid::Uuid;
 
@@ -283,6 +284,17 @@ enum Op {
         context_window: u32,
         tokenizer: Option<String>,
     },
+    // Section 13: write; a refusal is {"outcome":"refused","reason":...}.
+    PersonaPropose {
+        persona_id: Uuid,
+        kind: String,
+        category: Option<String>,
+        group: Option<String>,
+        value: Option<String>,
+        item_id: Option<Uuid>,
+        note: Option<String>,
+        operation_id: Uuid,
+    },
 }
 /// Context v1 takes budget_tokens/examples, v2 knowledge_budget_tokens; never mixed.
 fn context_version(
@@ -489,6 +501,27 @@ impl State {
                 context_window,
                 tokenizer,
             } => s.report_context_window(&model, context_window, tokenizer.as_deref())?,
+            Op::PersonaPropose {
+                persona_id,
+                kind,
+                category,
+                group,
+                value,
+                item_id,
+                note,
+                operation_id,
+            } => s.persona_propose(
+                persona_id,
+                &Proposal {
+                    kind: &kind,
+                    category: category.as_deref(),
+                    group: group.as_deref(),
+                    value: value.as_deref(),
+                    item_id,
+                    note: note.as_deref(),
+                    operation_id,
+                },
+            )?,
             _ => return Err(Error::Protocol),
         })
     }
@@ -850,10 +883,23 @@ mod tests {
             json!({"op":"persona_offline","persona_id":persona,"etag":"x"}),
             json!({"op":"report_context_window","model":"m"}),
             json!({"op":"report_context_window","model":"m","context_window":-1}),
+            json!({"op":"persona_propose","persona_id":persona,"kind":"add"}),
+            json!({"op":"persona_propose","persona_id":persona,"kind":"add","operation_id":"x"}),
+            json!({"op":"persona_propose","persona_id":persona,"kind":"remove",
+                "operation_id":persona,"author":"owner"}),
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":300}),
         ] {
             assert!(serde_json::from_value::<Op>(bad).is_err());
         }
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_propose","persona_id":persona,
+                "kind":"remove","item_id":persona,"operation_id":persona})),
+            Ok(Op::PersonaPropose {
+                item_id: Some(_),
+                value: None,
+                ..
+            })
+        ));
         assert_eq!(context_version(None, Some(10), Some(1), None), Ok(1));
         assert_eq!(context_version(Some(1), None, None, None), Ok(1));
         assert_eq!(context_version(Some(2), None, None, Some(500)), Ok(2));

@@ -1749,6 +1749,41 @@ impl Session {
         }
         Ok(value)
     }
+    /// Propose a change to the character's sheet (section 13). Write; the
+    /// server stores it pending for the owner. A refusal (409
+    /// `proposal_refused`) is a normal outcome, not an error.
+    pub fn persona_propose(
+        &mut self,
+        id: uuid::Uuid,
+        proposal: &Proposal<'_>,
+    ) -> Result<serde_json::Value, Error> {
+        let raw = proposal_body(proposal)?;
+        self.ready()?;
+        let url = format!("{}/v1/auth/personas/{id}/proposals", self.client.issuer());
+        let response = self
+            .client
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(raw)
+            .bearer_auth(&*self.access)
+            .send()
+            .map_err(|_| Error::Transport)?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        response
+            .take((PROPOSAL_RESPONSE_MAX + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Transport)?;
+        if bytes.len() > PROPOSAL_RESPONSE_MAX {
+            return Err(Error::Protocol);
+        }
+        let result = proposal_result(status, &bytes);
+        if matches!(result, Err(Error::LoginRequired)) {
+            zeroize::Zeroize::zeroize(&mut *self.access);
+        }
+        result
+    }
     pub fn prepare_with_retrieval_mode(
         &mut self,
         persona: Option<uuid::Uuid>,
@@ -1822,6 +1857,97 @@ fn persona_studio_shape(
 }
 
 const PERSONA_OFFLINE_MAX: usize = 4 * 1024 * 1024;
+
+const PROPOSAL_RESPONSE_MAX: usize = 16 * 1024;
+const PROPOSAL_BODY_MAX: usize = 4096;
+
+/// A proposal from chat (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 13).
+pub struct Proposal<'a> {
+    pub kind: &'a str,
+    pub category: Option<&'a str>,
+    pub group: Option<&'a str>,
+    pub value: Option<&'a str>,
+    pub item_id: Option<uuid::Uuid>,
+    pub note: Option<&'a str>,
+    pub operation_id: uuid::Uuid,
+}
+
+/// Request bounds per kind; the server makes every other decision.
+fn proposal_body(p: &Proposal<'_>) -> Result<Vec<u8>, Error> {
+    let text = |t: Option<&str>, max: usize| {
+        t.is_some_and(|t| (1..=max).contains(&t.trim().chars().count()))
+    };
+    let fits = match p.kind {
+        "add" => {
+            text(p.category, 100) && text(p.group, 60) && text(p.value, 500) && p.item_id.is_none()
+        }
+        "edit" => p.item_id.is_some() && text(p.value, 500),
+        "remove" => p.item_id.is_some() && p.value.is_none(),
+        _ => false,
+    };
+    if !fits || p.operation_id.is_nil() || p.note.is_some_and(|n| n.chars().count() > 300) {
+        return Err(Error::Protocol);
+    }
+    let mut body = json!({"kind": p.kind, "operation_id": p.operation_id.to_string()});
+    for (key, field) in [
+        ("category", p.category),
+        ("group", p.group),
+        ("value", p.value),
+        ("note", p.note),
+    ] {
+        if let Some(text) = field {
+            body[key] = json!(text);
+        }
+    }
+    if let Some(item) = p.item_id {
+        body["item_id"] = json!(item.to_string());
+    }
+    let raw = serde_json::to_vec(&body).map_err(|_| Error::Protocol)?;
+    if raw.len() > PROPOSAL_BODY_MAX {
+        return Err(Error::Protocol);
+    }
+    Ok(raw)
+}
+
+fn short_identifier(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// 201/200 stored (or repeat), 409 `proposal_refused` refused; anything
+/// else is the usual failure mapping.
+fn proposal_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    match status {
+        200 | 201 => {
+            let value: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+            let proposal = &value["proposal"];
+            if value["created"] != json!(status == 201)
+                || !proposal["proposal_id"]
+                    .as_str()
+                    .is_some_and(|i| uuid::Uuid::parse_str(i).is_ok())
+                || !matches!(proposal["kind"].as_str(), Some("add" | "edit" | "remove"))
+                || !proposal["status"].is_string()
+            {
+                return Err(Error::Protocol);
+            }
+            Ok(json!({"outcome": "stored", "created": status == 201, "proposal": proposal}))
+        }
+        409 => {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+            match (value["error"].as_str(), value["reason"].as_str()) {
+                (Some("proposal_refused"), Some(reason)) if short_identifier(reason) => {
+                    Ok(json!({"outcome": "refused", "reason": reason}))
+                }
+                _ => Err(failure_error(status, bytes)),
+            }
+        }
+        _ => Err(failure_error(status, bytes)),
+    }
+}
 
 /// `profile.sheet.base.cache_policy`: four decimal revisions.
 fn cache_key(key: &str) -> bool {
@@ -2679,6 +2805,123 @@ mod studio_rev4_tests {
         assert!(persona_runtime_shape(&ok, id, &["name", "revisions"]).is_ok());
         assert!(persona_runtime_shape(&ok, uuid::Uuid::new_v4(), &[]).is_err());
         assert!(persona_runtime_shape(&ok, id, &["base"]).is_err());
+    }
+    #[test]
+    fn proposal_bounds_and_outcomes() {
+        let op = uuid::Uuid::new_v4();
+        let item = uuid::Uuid::new_v4();
+        let add = Proposal {
+            kind: "add",
+            category: Some("goals"),
+            group: Some("short_term"),
+            value: Some("Learn to sail"),
+            item_id: None,
+            note: Some("from chat"),
+            operation_id: op,
+        };
+        let sent: serde_json::Value =
+            serde_json::from_slice(&proposal_body(&add).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            json!({"kind": "add", "category": "goals", "group": "short_term", "value": "Learn to sail",
+                   "note": "from chat", "operation_id": op.to_string()})
+        );
+        let edit = Proposal {
+            kind: "edit",
+            category: None,
+            group: None,
+            item_id: Some(item),
+            ..add
+        };
+        assert!(proposal_body(&edit).is_ok());
+        let remove = Proposal {
+            kind: "remove",
+            value: None,
+            note: None,
+            ..edit
+        };
+        assert!(proposal_body(&remove).is_ok());
+        let long = "x".repeat(501);
+        let over = "n".repeat(301);
+        for bad in [
+            Proposal {
+                kind: "rename",
+                ..add
+            },
+            Proposal { group: None, ..add },
+            Proposal {
+                value: Some("  "),
+                ..add
+            },
+            Proposal {
+                value: Some(&long),
+                ..add
+            },
+            Proposal {
+                item_id: Some(item),
+                ..add
+            },
+            Proposal {
+                item_id: None,
+                ..edit
+            },
+            Proposal {
+                value: Some("x"),
+                ..remove
+            },
+            Proposal {
+                note: Some(&over),
+                ..add
+            },
+            Proposal {
+                operation_id: uuid::Uuid::nil(),
+                ..add
+            },
+        ] {
+            assert_eq!(proposal_body(&bad).unwrap_err(), Error::Protocol);
+        }
+        let pid = uuid::Uuid::new_v4().to_string();
+        let stored = format!(
+            r#"{{"proposal":{{"proposal_id":"{pid}","kind":"edit","status":"pending","created_at":"t"}},"created":true}}"#
+        );
+        let value = proposal_result(201, stored.as_bytes()).unwrap();
+        assert_eq!(
+            (
+                value["outcome"].as_str(),
+                value["proposal"]["kind"].as_str()
+            ),
+            (Some("stored"), Some("edit"))
+        );
+        // 200 must say created false; a mismatch is a protocol error.
+        assert_eq!(
+            proposal_result(200, stored.as_bytes()).unwrap_err(),
+            Error::Protocol
+        );
+        assert_eq!(
+            proposal_result(409, br#"{"error":"proposal_refused","reason":"locked"}"#).unwrap(),
+            json!({"outcome": "refused", "reason": "locked"})
+        );
+        assert_eq!(
+            proposal_result(
+                409,
+                br#"{"error":"proposal_refused","reason":"Free text!"}"#
+            )
+            .unwrap_err(),
+            Error::Rejected(409)
+        );
+        assert_eq!(
+            proposal_result(409, br#"{"error":"conflict"}"#).unwrap_err(),
+            Error::Conflict
+        );
+        assert_eq!(
+            proposal_result(404, br#"{"error":"persona_not_found"}"#).unwrap_err(),
+            Error::NotFound
+        );
+        assert_eq!(
+            last_failure(),
+            Some((404, Some("persona_not_found".into())))
+        );
+        assert_eq!(proposal_result(429, b"{}").unwrap_err(), Error::SlowDown);
     }
 }
 

@@ -36,6 +36,7 @@ Every call takes an object with an op field. The operations and other fields are
 | persona_card | persona_id | persona card |
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
 | report_context_window | model, context_window (1024–2000000), optional tokenizer | `{"stored":true,"window":N}` (write) |
+| persona_propose | persona_id, kind (add, edit, remove), operation_id, optional category, group, value, item_id, note | `{"outcome":"stored","created":bool,"proposal":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
 
 `persona_studio` and `persona_context` need the `persona` scope and a server
 with Persona Studio enabled (ToastRAM `docs/PERSONA_STUDIO.md`); otherwise they
@@ -56,6 +57,17 @@ unchanged persona returns `unchanged: true`. Persona change hints arrive on
 current cache key as `revision`. A memory save at the account's storage
 limit returns 15, the same code as other quota errors; the error detail
 below tells them apart.
+
+`persona_propose` (contract section 13) suggests a change to the
+character's sheet; the server only stores it pending for the owner. add
+needs category, group and value; edit needs item_id and value; remove
+needs item_id and no value. value is 1–500 characters, note at most 300,
+`operation_id` a fresh UUID per proposal (a repeat returns the stored one
+with `created: false`). Other shapes return 3 before any request. A
+server refusal (`proposal_refused`: disabled, not_a_character, locked,
+duplicate, invalid_target, too_many_pending) returns 0 with
+`outcome: "refused"`; never retry it. Proposal changes arrive on
+`service_events` with `"service":"persona_proposals"`.
 
 **Error detail.** `int32_t toast_account_v2_last_error(uint64_t client,
 uint64_t* result)` returns, for the calling thread, the detail of its last
