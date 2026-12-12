@@ -1784,6 +1784,43 @@ impl Session {
         }
         result
     }
+    /// Switch the character's look from the device answering this turn
+    /// (section 15): the persona's choice (`look_id`, autonomous mode) or
+    /// this device's local time (`local_time`, scheduled mode), exactly one.
+    /// Write. A refusal (409 `look_refused`) is a normal outcome.
+    pub fn persona_switch_look(
+        &mut self,
+        id: uuid::Uuid,
+        look_id: Option<uuid::Uuid>,
+        local_time: Option<&str>,
+    ) -> Result<serde_json::Value, Error> {
+        let raw = switch_look_body(look_id, local_time)?;
+        self.ready()?;
+        let url = format!("{}/v1/auth/personas/{id}/appearance", self.client.issuer());
+        let response = self
+            .client
+            .client
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(raw)
+            .bearer_auth(&*self.access)
+            .send()
+            .map_err(|_| Error::Transport)?;
+        let status = response.status().as_u16();
+        let mut bytes = Vec::new();
+        response
+            .take((SWITCH_LOOK_RESPONSE_MAX + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Error::Transport)?;
+        if bytes.len() > SWITCH_LOOK_RESPONSE_MAX {
+            return Err(Error::Protocol);
+        }
+        let result = switch_look_result(status, &bytes);
+        if matches!(result, Err(Error::LoginRequired)) {
+            zeroize::Zeroize::zeroize(&mut *self.access);
+        }
+        result
+    }
     pub fn prepare_with_retrieval_mode(
         &mut self,
         persona: Option<uuid::Uuid>,
@@ -1940,6 +1977,59 @@ fn proposal_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error
             let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
             match (value["error"].as_str(), value["reason"].as_str()) {
                 (Some("proposal_refused"), Some(reason)) if short_identifier(reason) => {
+                    Ok(json!({"outcome": "refused", "reason": reason}))
+                }
+                _ => Err(failure_error(status, bytes)),
+            }
+        }
+        _ => Err(failure_error(status, bytes)),
+    }
+}
+
+// The look object carries up to five looks' lines when autonomous.
+const SWITCH_LOOK_RESPONSE_MAX: usize = 64 * 1024;
+
+/// Exactly one of the persona's choice or the device's local time (ISO 8601
+/// with a UTC offset; the server checks the clock).
+fn switch_look_body(
+    look_id: Option<uuid::Uuid>,
+    local_time: Option<&str>,
+) -> Result<Vec<u8>, Error> {
+    let body = match (look_id, local_time) {
+        (Some(look), None) if !look.is_nil() => json!({"look_id": look.to_string()}),
+        (None, Some(time))
+            if (16..=40).contains(&time.len()) && time.bytes().all(|b| b.is_ascii_graphic()) =>
+        {
+            json!({"local_time": time})
+        }
+        _ => return Err(Error::Protocol),
+    };
+    serde_json::to_vec(&body).map_err(|_| Error::Protocol)
+}
+
+/// 200 switched/unchanged with the look object (or null), 409 `look_refused`
+/// refused; anything else is the usual failure mapping.
+fn switch_look_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    match status {
+        200 => {
+            let value: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+            let outcome = value["outcome"].as_str();
+            let look = &value["appearance"];
+            if !matches!(outcome, Some("switched" | "unchanged"))
+                || !(look.is_null()
+                    || look["look_id"]
+                        .as_str()
+                        .is_some_and(|i| uuid::Uuid::parse_str(i).is_ok()))
+            {
+                return Err(Error::Protocol);
+            }
+            Ok(json!({"outcome": outcome, "appearance": look}))
+        }
+        409 => {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+            match (value["error"].as_str(), value["reason"].as_str()) {
+                (Some("look_refused"), Some(reason)) if short_identifier(reason) => {
                     Ok(json!({"outcome": "refused", "reason": reason}))
                 }
                 _ => Err(failure_error(status, bytes)),
@@ -2922,6 +3012,58 @@ mod studio_rev4_tests {
             Some((404, Some("persona_not_found".into())))
         );
         assert_eq!(proposal_result(429, b"{}").unwrap_err(), Error::SlowDown);
+    }
+    #[test]
+    fn switch_look_bounds_and_outcomes() {
+        let look = uuid::Uuid::new_v4();
+        let sent: serde_json::Value =
+            serde_json::from_slice(&switch_look_body(Some(look), None).unwrap()).unwrap();
+        assert_eq!(sent, json!({"look_id": look.to_string()}));
+        let sent: serde_json::Value = serde_json::from_slice(
+            &switch_look_body(None, Some("2026-12-14T09:05:00-05:00")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sent, json!({"local_time": "2026-12-14T09:05:00-05:00"}));
+        for (id, time) in [
+            (None, None),
+            (Some(look), Some("2026-12-14T09:05:00-05:00")),
+            (Some(uuid::Uuid::nil()), None),
+            (None, Some("09:05")),
+            (None, Some("2026-12-14T09:05:00 -05:00")),
+            (None, Some("2026-12-14T09:05:00-05:00 and much more text")),
+        ] {
+            assert_eq!(switch_look_body(id, time).unwrap_err(), Error::Protocol);
+        }
+        let ok = format!(
+            r#"{{"outcome":"switched","appearance":{{"look_id":"{look}","name":"Work","mode":"scheduled"}}}}"#
+        );
+        let value = switch_look_result(200, ok.as_bytes()).unwrap();
+        assert_eq!(
+            (
+                value["outcome"].as_str(),
+                value["appearance"]["name"].as_str()
+            ),
+            (Some("switched"), Some("Work"))
+        );
+        assert_eq!(
+            switch_look_result(200, br#"{"outcome":"unchanged","appearance":null}"#).unwrap(),
+            json!({"outcome": "unchanged", "appearance": null})
+        );
+        for bad in [
+            &br#"{"outcome":"refused","appearance":null}"#[..],
+            br#"{"outcome":"switched","appearance":{"look_id":"x"}}"#,
+            b"not json",
+        ] {
+            assert_eq!(switch_look_result(200, bad).unwrap_err(), Error::Protocol);
+        }
+        assert_eq!(
+            switch_look_result(409, br#"{"error":"look_refused","reason":"manual"}"#).unwrap(),
+            json!({"outcome": "refused", "reason": "manual"})
+        );
+        assert!(
+            switch_look_result(409, br#"{"error":"look_refused","reason":"Free text!"}"#).is_err()
+        );
+        assert_eq!(switch_look_result(429, b"{}").unwrap_err(), Error::SlowDown);
     }
 }
 

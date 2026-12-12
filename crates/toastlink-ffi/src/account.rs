@@ -295,6 +295,12 @@ enum Op {
         note: Option<String>,
         operation_id: Uuid,
     },
+    // Section 15: write; exactly one of look_id or local_time.
+    PersonaSwitchLook {
+        persona_id: Uuid,
+        look_id: Option<Uuid>,
+        local_time: Option<String>,
+    },
 }
 /// Context v1 takes budget_tokens/examples, v2 knowledge_budget_tokens; never mixed.
 fn context_version(
@@ -522,6 +528,11 @@ impl State {
                     operation_id,
                 },
             )?,
+            Op::PersonaSwitchLook {
+                persona_id,
+                look_id,
+                local_time,
+            } => s.persona_switch_look(persona_id, look_id, local_time.as_deref())?,
             _ => return Err(Error::Protocol),
         })
     }
@@ -887,6 +898,8 @@ mod tests {
             json!({"op":"persona_propose","persona_id":persona,"kind":"add","operation_id":"x"}),
             json!({"op":"persona_propose","persona_id":persona,"kind":"remove",
                 "operation_id":persona,"author":"owner"}),
+            json!({"op":"persona_switch_look","persona_id":persona,"look_id":"x"}),
+            json!({"op":"persona_switch_look","persona_id":persona,"look_id":persona,"extra":1}),
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":300}),
         ] {
             assert!(serde_json::from_value::<Op>(bad).is_err());

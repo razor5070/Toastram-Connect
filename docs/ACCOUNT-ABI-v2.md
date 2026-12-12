@@ -37,6 +37,7 @@ Every call takes an object with an op field. The operations and other fields are
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
 | report_context_window | model, context_window (1024–2000000), optional tokenizer | `{"stored":true,"window":N}` (write) |
 | persona_propose | persona_id, kind (add, edit, remove), operation_id, optional category, group, value, item_id, note | `{"outcome":"stored","created":bool,"proposal":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
+| persona_switch_look | persona_id, exactly one of look_id or local_time | `{"outcome":"switched"\|"unchanged","appearance":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
 
 `persona_studio` and `persona_context` need the `persona` scope and a server
 with Persona Studio enabled (ToastRAM `docs/PERSONA_STUDIO.md`); otherwise they
@@ -68,6 +69,15 @@ server refusal (`proposal_refused`: disabled, not_a_character, locked,
 duplicate, invalid_target, too_many_pending) returns 0 with
 `outcome: "refused"`; never retry it. Proposal changes arrive on
 `service_events` with `"service":"persona_proposals"`.
+
+`persona_switch_look` (contract section 15) is called only by the device
+answering the user's current turn, never from background work. In
+scheduled mode send `local_time`: this device's local time, ISO 8601 with
+its UTC offset (16–40 characters, no spaces); the server picks the look. In
+autonomous mode send the `look_id` the persona chose from
+`appearance.choices`. Both or neither returns 3 before any request. A
+server refusal (`look_refused`: manual, scheduled, autonomous, no_looks,
+disabled) returns 0 with `outcome: "refused"`; never retry it.
 
 **Error detail.** `int32_t toast_account_v2_last_error(uint64_t client,
 uint64_t* result)` returns, for the calling thread, the detail of its last
