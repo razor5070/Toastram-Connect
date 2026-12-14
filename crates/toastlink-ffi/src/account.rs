@@ -12,8 +12,8 @@ use std::{
     time::Instant,
 };
 use toastlink_core::account::{
-    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Proposal, Session,
-    VisualKind,
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Proposal, ProposalStep,
+    Session, VisualKind,
 };
 use uuid::Uuid;
 
@@ -296,6 +296,17 @@ enum Op {
         item_id: Option<Uuid>,
         note: Option<String>,
         operation_id: Uuid,
+        // Kind "steps" (section 22) only.
+        steps: Option<Vec<ProposalStep>>,
+        expected_revision: Option<u32>,
+    },
+    // Section 22: write; the character's word that a step is done.
+    PersonaReportStep {
+        persona_id: Uuid,
+        goal_id: Uuid,
+        step_id: Uuid,
+        expected_revision: u32,
+        operation_id: Uuid,
     },
     // Section 15: write; exactly one of look_id or local_time.
     PersonaSwitchLook {
@@ -529,6 +540,8 @@ impl State {
                 item_id,
                 note,
                 operation_id,
+                steps,
+                expected_revision,
             } => s.persona_propose(
                 persona_id,
                 &Proposal {
@@ -539,7 +552,22 @@ impl State {
                     item_id,
                     note: note.as_deref(),
                     operation_id,
+                    steps: steps.as_deref(),
+                    expected_revision,
                 },
+            )?,
+            Op::PersonaReportStep {
+                persona_id,
+                goal_id,
+                step_id,
+                expected_revision,
+                operation_id,
+            } => s.persona_report_step(
+                persona_id,
+                goal_id,
+                step_id,
+                expected_revision,
+                operation_id,
             )?,
             Op::PersonaSwitchLook {
                 persona_id,
@@ -919,6 +947,12 @@ mod tests {
             json!({"op":"persona_propose","persona_id":persona,"kind":"add","operation_id":"x"}),
             json!({"op":"persona_propose","persona_id":persona,"kind":"remove",
                 "operation_id":persona,"author":"owner"}),
+            json!({"op":"persona_propose","persona_id":persona,"kind":"steps","item_id":persona,
+                "expected_revision":4,"operation_id":persona,"steps":[{"text":"x","done":true}]}),
+            json!({"op":"persona_report_step","persona_id":persona,"goal_id":persona,
+                "step_id":persona,"operation_id":persona}),
+            json!({"op":"persona_report_step","persona_id":persona,"goal_id":persona,
+                "step_id":persona,"expected_revision":4,"operation_id":persona,"basis":"verified"}),
             json!({"op":"persona_switch_look","persona_id":persona,"look_id":"x"}),
             json!({"op":"persona_switch_look","persona_id":persona,"look_id":persona,"extra":1}),
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":300}),
@@ -937,6 +971,18 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_propose","persona_id":persona,
+                "kind":"steps","item_id":persona,"expected_revision":4,"operation_id":persona,
+                "steps":[{"step_id":persona,"text":"Read"},{"text":"Bind"}]})),
+            Ok(Op::PersonaPropose { steps: Some(steps), .. }) if steps.len() == 2
+        ));
+        assert!(
+            serde_json::from_value::<Op>(json!({"op":"persona_report_step",
+            "persona_id":persona,"goal_id":persona,"step_id":persona,"expected_revision":4,
+            "operation_id":persona}))
+            .is_ok()
+        );
         assert_eq!(context_version(None, Some(10), Some(1), false), Ok(1));
         assert_eq!(context_version(Some(1), None, None, false), Ok(1));
         assert_eq!(context_version(Some(2), None, None, true), Ok(2));

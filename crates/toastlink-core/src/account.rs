@@ -1762,17 +1762,17 @@ impl Session {
         }
         Ok(value)
     }
-    /// Propose a change to the character's sheet (section 13). Write; the
-    /// server stores it pending for the owner. A refusal (409
-    /// `proposal_refused`) is a normal outcome, not an error.
-    pub fn persona_propose(
+    /// One persona write whose refusal (409) is an outcome: `parse` tells them apart.
+    fn persona_write(
         &mut self,
         id: uuid::Uuid,
-        proposal: &Proposal<'_>,
+        route: &str,
+        raw: Vec<u8>,
+        response_max: usize,
+        parse: fn(u16, &[u8]) -> Result<serde_json::Value, Error>,
     ) -> Result<serde_json::Value, Error> {
-        let raw = proposal_body(proposal)?;
         self.ready()?;
-        let url = format!("{}/v1/auth/personas/{id}/proposals", self.client.issuer());
+        let url = format!("{}/v1/auth/personas/{id}/{route}", self.client.issuer());
         let response = self
             .client
             .client
@@ -1785,17 +1785,28 @@ impl Session {
         let status = response.status().as_u16();
         let mut bytes = Vec::new();
         response
-            .take((PROPOSAL_RESPONSE_MAX + 1) as u64)
+            .take((response_max + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Transport)?;
-        if bytes.len() > PROPOSAL_RESPONSE_MAX {
+        if bytes.len() > response_max {
             return Err(Error::Protocol);
         }
-        let result = proposal_result(status, &bytes);
+        let result = parse(status, &bytes);
         if matches!(result, Err(Error::LoginRequired)) {
             zeroize::Zeroize::zeroize(&mut *self.access);
         }
         result
+    }
+    /// Propose a change to the character's sheet (section 13). Write; the
+    /// server stores it pending for the owner. A refusal (409
+    /// `proposal_refused`) is a normal outcome, not an error.
+    pub fn persona_propose(
+        &mut self,
+        id: uuid::Uuid,
+        proposal: &Proposal<'_>,
+    ) -> Result<serde_json::Value, Error> {
+        let raw = proposal_body(proposal)?;
+        self.persona_write(id, "proposals", raw, PROPOSAL_RESPONSE_MAX, proposal_result)
     }
     /// Switch the character's look from the device answering this turn
     /// (section 15): the persona's choice (`look_id`, autonomous mode) or
@@ -1808,31 +1819,34 @@ impl Session {
         local_time: Option<&str>,
     ) -> Result<serde_json::Value, Error> {
         let raw = switch_look_body(look_id, local_time)?;
-        self.ready()?;
-        let url = format!("{}/v1/auth/personas/{id}/appearance", self.client.issuer());
-        let response = self
-            .client
-            .client
-            .post(url)
-            .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(raw)
-            .bearer_auth(&*self.access)
-            .send()
-            .map_err(|_| Error::Transport)?;
-        let status = response.status().as_u16();
-        let mut bytes = Vec::new();
-        response
-            .take((SWITCH_LOOK_RESPONSE_MAX + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|_| Error::Transport)?;
-        if bytes.len() > SWITCH_LOOK_RESPONSE_MAX {
-            return Err(Error::Protocol);
-        }
-        let result = switch_look_result(status, &bytes);
-        if matches!(result, Err(Error::LoginRequired)) {
-            zeroize::Zeroize::zeroize(&mut *self.access);
-        }
-        result
+        self.persona_write(
+            id,
+            "appearance",
+            raw,
+            SWITCH_LOOK_RESPONSE_MAX,
+            switch_look_result,
+        )
+    }
+    /// The character reports one existing step of its goal as done (section
+    /// 22), when the owner allowed that. Write. `expected_revision` is the
+    /// goal's revision the character read. A refusal (409
+    /// `goal_step_refused`) is a normal outcome and carries the goal as it is.
+    pub fn persona_report_step(
+        &mut self,
+        id: uuid::Uuid,
+        goal_id: uuid::Uuid,
+        step_id: uuid::Uuid,
+        expected_revision: u32,
+        operation_id: uuid::Uuid,
+    ) -> Result<serde_json::Value, Error> {
+        let raw = report_step_body(goal_id, step_id, expected_revision, operation_id)?;
+        self.persona_write(
+            id,
+            "goal-steps",
+            raw,
+            REPORT_STEP_RESPONSE_MAX,
+            report_step_result,
+        )
     }
     pub fn prepare_with_retrieval_mode(
         &mut self,
@@ -1916,10 +1930,24 @@ fn persona_studio_shape(
 const PERSONA_OFFLINE_MAX: usize = 4 * 1024 * 1024;
 
 const PROPOSAL_RESPONSE_MAX: usize = 16 * 1024;
-const PROPOSAL_BODY_MAX: usize = 4096;
+// A full checklist in any script; the server accepts as much.
+const PROPOSAL_BODY_MAX: usize = 16 * 1024;
+const REPORT_STEP_RESPONSE_MAX: usize = 64 * 1024;
 
-/// A proposal from chat (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 13).
+/// One step of a suggested checklist: an existing one by its id, or a new one.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposalStep {
+    pub step_id: Option<uuid::Uuid>,
+    pub text: String,
+}
+
+/// A proposal from chat (ToastRAM docs/PERSONA_STUDIO_V4_API.md sections 13 and 22).
 pub struct Proposal<'a> {
+    /// Kind `steps` only: a goal's whole suggested checklist, in order.
+    pub steps: Option<&'a [ProposalStep]>,
+    /// Kind `steps` only: the goal's revision the checklist was made from.
+    pub expected_revision: Option<u32>,
     pub kind: &'a str,
     pub category: Option<&'a str>,
     pub group: Option<&'a str>,
@@ -1940,8 +1968,16 @@ fn proposal_body(p: &Proposal<'_>) -> Result<Vec<u8>, Error> {
         }
         "edit" => p.item_id.is_some() && text(p.value, 500),
         "remove" => p.item_id.is_some() && p.value.is_none(),
+        "steps" => {
+            p.item_id.is_some()
+                && p.value.is_none()
+                && p.expected_revision.is_some_and(|r| r > 0)
+                && p.steps.is_some_and(|s| {
+                    (1..=12).contains(&s.len()) && s.iter().all(|s| text(Some(&s.text), 120))
+                })
+        }
         _ => false,
-    };
+    } && (p.kind == "steps") == (p.steps.is_some() || p.expected_revision.is_some());
     if !fits || p.operation_id.is_nil() || p.note.is_some_and(|n| n.chars().count() > 300) {
         return Err(Error::Protocol);
     }
@@ -1958,6 +1994,16 @@ fn proposal_body(p: &Proposal<'_>) -> Result<Vec<u8>, Error> {
     }
     if let Some(item) = p.item_id {
         body["item_id"] = json!(item.to_string());
+    }
+    if let (Some(steps), Some(revision)) = (p.steps, p.expected_revision) {
+        body["expected_revision"] = json!(revision);
+        body["steps"] = steps
+            .iter()
+            .map(|s| match s.step_id {
+                Some(id) => json!({"step_id": id.to_string(), "text": s.text}),
+                None => json!({"text": s.text}),
+            })
+            .collect();
     }
     let raw = serde_json::to_vec(&body).map_err(|_| Error::Protocol)?;
     if raw.len() > PROPOSAL_BODY_MAX {
@@ -1986,7 +2032,10 @@ fn proposal_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error
                 || !proposal["proposal_id"]
                     .as_str()
                     .is_some_and(|i| uuid::Uuid::parse_str(i).is_ok())
-                || !matches!(proposal["kind"].as_str(), Some("add" | "edit" | "remove"))
+                || !matches!(
+                    proposal["kind"].as_str(),
+                    Some("add" | "edit" | "remove" | "steps")
+                )
                 || !proposal["status"].is_string()
             {
                 return Err(Error::Protocol);
@@ -2011,6 +2060,56 @@ const SWITCH_LOOK_RESPONSE_MAX: usize = 64 * 1024;
 
 /// Exactly one of the persona's choice or the device's local time (ISO 8601
 /// with a UTC offset; the server checks the clock).
+fn report_step_body(
+    goal_id: uuid::Uuid,
+    step_id: uuid::Uuid,
+    expected_revision: u32,
+    operation_id: uuid::Uuid,
+) -> Result<Vec<u8>, Error> {
+    if goal_id.is_nil() || step_id.is_nil() || operation_id.is_nil() || expected_revision == 0 {
+        return Err(Error::Protocol);
+    }
+    serde_json::to_vec(&json!({
+        "goal_id": goal_id.to_string(), "step_id": step_id.to_string(),
+        "expected_revision": expected_revision, "operation_id": operation_id.to_string(),
+    }))
+    .map_err(|_| Error::Protocol)
+}
+
+fn report_step_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    let is_goal = |goal: &serde_json::Value| {
+        goal["id"]
+            .as_str()
+            .is_some_and(|i| uuid::Uuid::parse_str(i).is_ok())
+            && goal["revision"].is_u64()
+            && goal["steps"].is_array()
+    };
+    match status {
+        200 => {
+            let value: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+            let outcome = value["outcome"].as_str();
+            if !matches!(outcome, Some("completed" | "unchanged")) || !is_goal(&value["goal"]) {
+                return Err(Error::Protocol);
+            }
+            Ok(json!({"outcome": outcome, "goal": value["goal"]}))
+        }
+        409 => {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+            let goal = &value["goal"];
+            match (value["error"].as_str(), value["reason"].as_str()) {
+                (Some("goal_step_refused"), Some(reason))
+                    if short_identifier(reason) && (goal.is_null() || is_goal(goal)) =>
+                {
+                    Ok(json!({"outcome": "refused", "reason": reason, "goal": goal}))
+                }
+                _ => Err(failure_error(status, bytes)),
+            }
+        }
+        _ => Err(failure_error(status, bytes)),
+    }
+}
+
 fn switch_look_body(
     look_id: Option<uuid::Uuid>,
     local_time: Option<&str>,
@@ -2926,6 +3025,61 @@ mod studio_rev4_tests {
         assert!(persona_runtime_shape(&ok, id, &["base"]).is_err());
     }
     #[test]
+    fn report_step_bounds_and_outcomes() {
+        let (goal, step, op) = (
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+            uuid::Uuid::new_v4(),
+        );
+        let nil = uuid::Uuid::nil();
+        let sent: serde_json::Value =
+            serde_json::from_slice(&report_step_body(goal, step, 4, op).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            json!({"goal_id": goal.to_string(), "step_id": step.to_string(),
+                   "expected_revision": 4, "operation_id": op.to_string()})
+        );
+        for (g, s, r, o) in [
+            (nil, step, 4, op),
+            (goal, nil, 4, op),
+            (goal, step, 0, op),
+            (goal, step, 4, nil),
+        ] {
+            assert_eq!(report_step_body(g, s, r, o).unwrap_err(), Error::Protocol);
+        }
+        let state = json!({"id": goal.to_string(), "revision": 5, "steps": []});
+        let body = |v: serde_json::Value| serde_json::to_vec(&v).unwrap();
+        assert_eq!(
+            report_step_result(200, &body(json!({"outcome": "completed", "goal": state}))),
+            Ok(json!({"outcome": "completed", "goal": state}))
+        );
+        for bad in [
+            json!({"outcome": "verified", "goal": state}),
+            json!({"outcome": "completed", "goal": null}),
+            json!({"outcome": "completed", "goal": {"id": "x", "revision": 5, "steps": []}}),
+        ] {
+            assert_eq!(
+                report_step_result(200, &body(bad)).unwrap_err(),
+                Error::Protocol
+            );
+        }
+        for seen in [state.clone(), serde_json::Value::Null] {
+            assert_eq!(
+                report_step_result(
+                    409,
+                    &body(json!({"error": "goal_step_refused", "reason": "stale", "goal": seen}))
+                ),
+                Ok(json!({"outcome": "refused", "reason": "stale", "goal": seen}))
+            );
+        }
+        assert!(report_step_result(
+            409,
+            &body(json!({"error": "goal_step_refused", "reason": "Free text!", "goal": null}))
+        )
+        .is_err());
+        assert_eq!(report_step_result(429, b"{}").unwrap_err(), Error::SlowDown);
+    }
+    #[test]
     fn proposal_bounds_and_outcomes() {
         let op = uuid::Uuid::new_v4();
         let item = uuid::Uuid::new_v4();
@@ -2937,6 +3091,8 @@ mod studio_rev4_tests {
             item_id: None,
             note: Some("from chat"),
             operation_id: op,
+            steps: None,
+            expected_revision: None,
         };
         let sent: serde_json::Value =
             serde_json::from_slice(&proposal_body(&add).unwrap()).unwrap();
@@ -2960,6 +3116,91 @@ mod studio_rev4_tests {
             ..edit
         };
         assert!(proposal_body(&remove).is_ok());
+        let list = [
+            ProposalStep {
+                step_id: Some(item),
+                text: "Read".into(),
+            },
+            ProposalStep {
+                step_id: None,
+                text: "Bind".into(),
+            },
+        ];
+        let steps = Proposal {
+            kind: "steps",
+            steps: Some(&list),
+            expected_revision: Some(4),
+            ..remove
+        };
+        let sent: serde_json::Value =
+            serde_json::from_slice(&proposal_body(&steps).unwrap()).unwrap();
+        assert_eq!(
+            sent,
+            json!({"kind": "steps", "item_id": item.to_string(), "expected_revision": 4,
+                   "steps": [{"step_id": item.to_string(), "text": "Read"}, {"text": "Bind"}],
+                   "operation_id": op.to_string()})
+        );
+        let wide = [ProposalStep {
+            step_id: None,
+            text: "x".repeat(121),
+        }];
+        let many = vec![list[1].clone(); 13];
+        let full = vec![
+            ProposalStep {
+                step_id: Some(item),
+                text: "\u{1f600}".repeat(120),
+            };
+            12
+        ];
+        assert!(proposal_body(&Proposal {
+            steps: Some(&full),
+            ..steps
+        })
+        .is_ok());
+        for bad in [
+            Proposal {
+                steps: None,
+                ..steps
+            },
+            Proposal {
+                expected_revision: None,
+                ..steps
+            },
+            Proposal {
+                expected_revision: Some(0),
+                ..steps
+            },
+            Proposal {
+                steps: Some(&[]),
+                ..steps
+            },
+            Proposal {
+                steps: Some(&wide),
+                ..steps
+            },
+            Proposal {
+                steps: Some(&many),
+                ..steps
+            },
+            Proposal {
+                value: Some("x"),
+                ..steps
+            },
+            Proposal {
+                item_id: None,
+                ..steps
+            },
+            Proposal {
+                steps: Some(&list),
+                ..remove
+            },
+            Proposal {
+                expected_revision: Some(4),
+                ..edit
+            },
+        ] {
+            assert_eq!(proposal_body(&bad).unwrap_err(), Error::Protocol);
+        }
         let long = "x".repeat(501);
         let over = "n".repeat(301);
         for bad in [

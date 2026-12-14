@@ -36,7 +36,8 @@ Every call takes an object with an op field. The operations and other fields are
 | persona_card | persona_id | persona card |
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
 | report_context_window | model, context_window (1024–2000000), optional tokenizer | `{"stored":true,"window":N}` (write) |
-| persona_propose | persona_id, kind (add, edit, remove), operation_id, optional category, group, value, item_id, note | `{"outcome":"stored","created":bool,"proposal":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
+| persona_propose | persona_id, kind (add, edit, remove, steps), operation_id, optional category, group, value, item_id, note, steps, expected_revision | `{"outcome":"stored","created":bool,"proposal":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
+| persona_report_step | persona_id, goal_id, step_id, expected_revision, operation_id | `{"outcome":"completed"\|"unchanged","goal":{...}}` or `{"outcome":"refused","reason":"...","goal":{...}\|null}` (write) |
 | persona_switch_look | persona_id, exactly one of look_id or local_time | `{"outcome":"switched"\|"unchanged","appearance":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
 
 `persona_studio` and `persona_context` need the `persona` scope and a server
@@ -71,6 +72,21 @@ server refusal (`proposal_refused`: disabled, not_a_character, locked,
 duplicate, invalid_target, too_many_pending) returns 0 with
 `outcome: "refused"`; never retry it. Proposal changes arrive on
 `service_events` with `"service":"persona_proposals"`.
+
+Kind `steps` (contract section 22) suggests another checklist for a goal:
+item_id, `steps` (1–12 of `{"step_id":"UUID","text":"..."}`, `step_id` only
+for an existing step, text 1–120 characters) and `expected_revision`, the
+goal's revision it was made from; no value. Refusals add `stale`. Use it only
+when the capabilities' `proposal_kinds` list `steps`.
+
+`persona_report_step` (contract section 22) records that the character says
+an existing step of its goal is done. Offer it only when the card's
+`goal_details.may_report_steps` is true. `expected_revision` is the goal's
+revision the character read and `operation_id` a fresh UUID per report; the
+same request again after a transport error is safe. A server refusal
+(`goal_step_refused`: disabled, not_permitted, not_a_character,
+invalid_target, locked, stale) returns 0 with `outcome: "refused"` and the
+goal as it stands; never retry it on your own.
 
 `persona_switch_look` (contract section 15) is called only by the device
 answering the user's current turn, never from background work. In
