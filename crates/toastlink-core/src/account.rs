@@ -1090,6 +1090,11 @@ impl Visuals {
     }
 }
 
+/// The server re-encodes look photos as JPEG of at most 1.5 MiB.
+const LOOK_PHOTO_MAX: usize = 1536 * 1024;
+fn valid_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() > 4 && bytes.starts_with(b"\xff\xd8\xff") && bytes.ends_with(b"\xff\xd9")
+}
 fn valid_profile_png(bytes: &[u8]) -> bool {
     bytes.len() >= 33
         && bytes.starts_with(b"\x89PNG\r\n\x1a\n")
@@ -1238,6 +1243,39 @@ impl Session {
     }
     /// Independent owner-authorized profile photo. Does not select a persona.
     pub fn persona_photo(&mut self, id: uuid::Uuid, sha256: &str) -> Result<Vec<u8>, Error> {
+        self.pinned_image(
+            &format!("personas/{id}/photo"),
+            sha256,
+            "image/png",
+            2_097_152,
+            valid_profile_png,
+        )
+    }
+    /// One reference photo of a look (Persona Studio rev 4, section 14):
+    /// `id` and `sha256` as listed in the `appearance` object's `photos`.
+    pub fn persona_look_photo(
+        &mut self,
+        id: uuid::Uuid,
+        photo_id: uuid::Uuid,
+        sha256: &str,
+    ) -> Result<Vec<u8>, Error> {
+        self.pinned_image(
+            &format!("personas/{id}/photos/{photo_id}"),
+            sha256,
+            "image/jpeg",
+            LOOK_PHOTO_MAX,
+            valid_jpeg,
+        )
+    }
+    /// An image whose digest the caller already knows from metadata.
+    fn pinned_image(
+        &mut self,
+        path: &str,
+        sha256: &str,
+        mime: &str,
+        max: usize,
+        valid: fn(&[u8]) -> bool,
+    ) -> Result<Vec<u8>, Error> {
         use sha2::{Digest, Sha256};
         if !visual_hash(sha256) {
             return Err(Error::Protocol);
@@ -1246,10 +1284,7 @@ impl Session {
         let response = self
             .client
             .client
-            .get(format!(
-                "{}/v1/auth/personas/{id}/photo",
-                self.client.issuer()
-            ))
+            .get(format!("{}/v1/auth/{path}", self.client.issuer()))
             .bearer_auth(&*self.access)
             .send()
             .map_err(|_| Error::Transport)?;
@@ -1262,30 +1297,27 @@ impl Session {
             404 => return Err(Error::NotFound),
             status => return Err(Error::Rejected(status)),
         }
-        const MAX: usize = 2_097_152;
         let etag = format!("\"{sha256}\"");
         if response
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            != Some("image/png")
+            != Some(mime)
             || response
                 .headers()
                 .get(reqwest::header::ETAG)
                 .and_then(|v| v.to_str().ok())
                 != Some(etag.as_str())
-            || response.content_length().is_some_and(|n| n > MAX as u64)
+            || response.content_length().is_some_and(|n| n > max as u64)
         {
             return Err(Error::Protocol);
         }
         let mut bytes = Vec::new();
         response
-            .take((MAX + 1) as u64)
+            .take((max + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(|_| Error::Transport)?;
-        if bytes.len() > MAX
-            || format!("{:x}", Sha256::digest(&bytes)) != sha256
-            || !valid_profile_png(&bytes)
+        if bytes.len() > max || format!("{:x}", Sha256::digest(&bytes)) != sha256 || !valid(&bytes)
         {
             return Err(Error::Protocol);
         }
@@ -1677,6 +1709,24 @@ impl Session {
     pub fn persona_card(&mut self, id: uuid::Uuid) -> Result<serde_json::Value, Error> {
         let value: serde_json::Value = self.api(&format!("personas/{id}/card"), None, 200)?;
         persona_runtime_shape(&value, id, &["name", "revisions"])?;
+        Ok(value)
+    }
+    /// Explicit lookup in the character sheet (section 24): also finds the
+    /// sections the owner keeps "on request". Read-only. Send only to a
+    /// server whose capabilities list `lookup`.
+    pub fn persona_lookup(
+        &mut self,
+        id: uuid::Uuid,
+        query: &str,
+        knowledge_budget_tokens: Option<u32>,
+    ) -> Result<serde_json::Value, Error> {
+        let body = lookup_body(query, knowledge_budget_tokens)?;
+        let value: serde_json::Value =
+            self.api(&format!("personas/{id}/lookup"), Some(body), 200)?;
+        persona_runtime_shape(&value, id, &["character", "knowledge", "omitted"])?;
+        if !value["knowledge"].is_array() || !value["omitted"].is_array() {
+            return Err(Error::Protocol);
+        }
         Ok(value)
     }
     /// The offline cache (section 8). With `if_cache_key`, an unchanged
@@ -2169,6 +2219,19 @@ fn cache_key(key: &str) -> bool {
 
 /// Rev 4 runtime responses: an object for the requested persona with the
 /// named keys. Content is passed through unchanged.
+fn lookup_body(query: &str, budget: Option<u32>) -> Result<serde_json::Value, Error> {
+    if query.trim().is_empty()
+        || query.chars().count() > PERSONA_CONTEXT_MAX_QUERY
+        || budget.is_some_and(|b| b > PERSONA_CONTEXT_MAX_BUDGET)
+    {
+        return Err(Error::Protocol);
+    }
+    let mut body = json!({ "query": query });
+    if let Some(budget) = budget {
+        body["knowledge_budget_tokens"] = json!(budget);
+    }
+    Ok(body)
+}
 fn persona_runtime_shape(
     value: &serde_json::Value,
     id: uuid::Uuid,
@@ -3282,6 +3345,23 @@ mod studio_rev4_tests {
             Some((404, Some("persona_not_found".into())))
         );
         assert_eq!(proposal_result(429, b"{}").unwrap_err(), Error::SlowDown);
+    }
+    #[test]
+    fn lookup_bounds_and_photo_bytes() {
+        assert_eq!(
+            super::lookup_body("fish", Some(8000)).unwrap(),
+            serde_json::json!({"query": "fish", "knowledge_budget_tokens": 8000})
+        );
+        assert_eq!(
+            super::lookup_body("fish", None).unwrap(),
+            serde_json::json!({"query": "fish"})
+        );
+        assert!(super::lookup_body("  ", None).is_err());
+        assert!(super::lookup_body(&"x".repeat(4001), None).is_err());
+        assert!(super::lookup_body("fish", Some(8001)).is_err());
+        assert!(super::valid_jpeg(b"\xff\xd8\xff\xe0data\xff\xd9"));
+        assert!(!super::valid_jpeg(b"\xff\xd8\xff\xe0cut off"));
+        assert!(!super::valid_jpeg(b"\x89PNG\r\n\x1a\n"));
     }
     #[test]
     fn switch_look_bounds_and_outcomes() {

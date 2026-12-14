@@ -281,6 +281,16 @@ enum Op {
         persona_id: Uuid,
         if_cache_key: Option<String>,
     },
+    PersonaLookPhoto {
+        persona_id: Uuid,
+        photo_id: Uuid,
+        sha256: String,
+    },
+    PersonaLookup {
+        persona_id: Uuid,
+        query: String,
+        knowledge_budget_tokens: Option<u32>,
+    },
     ReportContextWindow {
         model: String,
         context_window: u32,
@@ -526,6 +536,19 @@ impl State {
                 persona_id,
                 if_cache_key,
             } => s.persona_offline(persona_id, if_cache_key.as_deref())?,
+            Op::PersonaLookPhoto {
+                persona_id,
+                photo_id,
+                sha256,
+            } => {
+                let bytes = s.persona_look_photo(persona_id, photo_id, &sha256)?;
+                json!({"sha256":sha256,"mime":"image/jpeg","data_base64":STANDARD.encode(bytes)})
+            }
+            Op::PersonaLookup {
+                persona_id,
+                query,
+                knowledge_budget_tokens,
+            } => s.persona_lookup(persona_id, &query, knowledge_budget_tokens)?,
             Op::ReportContextWindow {
                 model,
                 context_window,
@@ -937,7 +960,25 @@ mod tests {
                 ..
             })
         ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_look_photo","persona_id":persona,
+                "photo_id":persona,"sha256":"a".repeat(64)})),
+            Ok(Op::PersonaLookPhoto { photo_id, .. }) if photo_id == persona
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_lookup","persona_id":persona,
+                "query":"fish"})),
+            Ok(Op::PersonaLookup {
+                knowledge_budget_tokens: None,
+                ..
+            })
+        ));
         for bad in [
+            json!({"op":"persona_look_photo","persona_id":persona,"photo_id":"../x",
+                "sha256":"a"}),
+            json!({"op":"persona_look_photo","persona_id":persona,"photo_id":persona}),
+            json!({"op":"persona_lookup","persona_id":persona}),
+            json!({"op":"persona_lookup","persona_id":persona,"query":"x","budget_tokens":1}),
             json!({"op":"persona_capabilities","persona_id":persona}),
             json!({"op":"persona_card"}),
             json!({"op":"persona_offline","persona_id":persona,"etag":"x"}),

@@ -35,6 +35,8 @@ Every call takes an object with an op field. The operations and other fields are
 | persona_capabilities | | server capabilities, or 12 (legacy server) |
 | persona_card | persona_id | persona card |
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
+| persona_look_photo | persona_id, photo_id, sha256 | sha256, mime (image/jpeg), data_base64 |
+| persona_lookup | persona_id, query (1–4000 characters), optional knowledge_budget_tokens (0–8000) | entries of the character sheet, "on request" sections included |
 | report_context_window | model, context_window (1024–2000000), optional tokenizer | `{"stored":true,"window":N}` (write) |
 | persona_propose | persona_id, kind (add, edit, remove, steps), operation_id, optional category, group, value, item_id, note, steps, expected_revision | `{"outcome":"stored","created":bool,"proposal":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
 | persona_report_step | persona_id, goal_id, step_id, expected_revision, operation_id | `{"outcome":"completed"\|"unchanged","goal":{...}}` or `{"outcome":"refused","reason":"...","goal":{...}\|null}` (write) |
@@ -87,6 +89,12 @@ same request again after a transport error is safe. A server refusal
 (`goal_step_refused`: disabled, not_permitted, not_a_character,
 invalid_target, locked, stale) returns 0 with `outcome: "refused"` and the
 goal as it stands; never retry it on your own.
+
+`persona_look_photo` (contract section 14) fetches one reference photo listed
+in an `appearance` object's `photos`; the bytes are checked against `sha256`
+(3 on a mismatch), and a removed photo returns 12. `persona_lookup` (section
+24) is for a question the persona asks on purpose, never for every message.
+Both need a server whose capabilities list `look_photos` and `lookup`.
 
 `persona_switch_look` (contract section 15) is called only by the device
 answering the user's current turn, never from background work. In
