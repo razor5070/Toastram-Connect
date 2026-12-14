@@ -6,9 +6,8 @@ contract below and implemented as SDK ops `service_discovery`, `service_call`
 and `service_events` (see ACCOUNT-ABI-v2.md, Plugin services V1).
 
 The canonical cross-project proposal is
-[ToastRAM's shared plugin contract draft](../../ToastRAM/docs/SHARED_PLUGIN_CONTRACT_DRAFT.md).
-This relative link assumes the current sibling repository layout. Canonical path:
-`ToastRAM/docs/SHARED_PLUGIN_CONTRACT_DRAFT.md`. Keep a single shared specification.
+ToastRAM's shared plugin contract draft, in the ToastRAM repository at
+`docs/SHARED_PLUGIN_CONTRACT_DRAFT.md`. Keep a single shared specification.
 
 Connect supplies authenticated, bounded, application-agnostic service discovery,
 request/status/cancellation and event/subscription transport. Plugins supply
@@ -34,7 +33,7 @@ extensions and larger assets follow only when needed and separately reviewed.
 Avatar/3D-renderer transport is deferred until the core functions are qualified.
 
 Scheduling follows the older
-[Desktop commitments](../../SonaAIDesktop/ROADMAP.md#ordered-delivery-plan):
+Desktop commitments (razGlass repository, `ROADMAP.md`, Ordered delivery plan):
 distribution/setup, existing integrations, conversation continuity, orchestration,
 remote workers and controlled autonomy take priority over the newer application
 plugin ecosystem. Existing continuity protocol work does not depend on that host.
