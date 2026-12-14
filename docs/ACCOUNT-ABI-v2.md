@@ -25,11 +25,12 @@ Every call takes an object with an op field. The operations and other fields are
 | generate | model, activate | persona |
 | update | persona_id, name, profile, expected_revision, actor | persona |
 | delete_persona | persona_id, expected_revision, confirm (DELETE) | boolean |
-| save_memory | persona_id, content, weight | memory UUID |
+| save_memory | persona_id, content, weight, optional origin_kind, origin_ref, turn_id, said_by (user, character, other) | memory UUID |
+| memory_sources | persona_id, memory_ids (1–100) | object by memory UUID: known, shareable, source |
 | search | persona_id, query, limit | memory array |
 | delete_memory | persona_id, memory_id | boolean |
-| private_memory_save | persona_id, kind (private, adult), content (1–4000 characters), optional origin_kind | memory_id, kind (write) |
-| private_memory_recall | persona_id, query, private_chat (must be true), optional limit (1–10) | memories, adult_available |
+| private_memory_save | persona_id, kind (private, adult), content (1–4000 characters), optional origin_kind, turn_id, said_by | memory_id, kind (write) |
+| private_memory_recall | persona_id, query, private_chat (must be true), optional limit (1–10), turn_id | memories, adult_available |
 | private_memory_list | persona_id, optional limit (1–50), before | memories, next_before, adult_available, hidden |
 | private_memory_delete | persona_id, memory_id | deleted; 12 when there is none (write) |
 | private_memory_set_aside | persona_id, memory_id, kind | memory_id, kind; 12 when there is none (write) |
@@ -37,7 +38,7 @@ Every call takes an object with an op field. The operations and other fields are
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
 | persona_studio | persona_id | published Persona Studio version, or `studio: false` for a simple persona |
 | persona_context | persona_id, query, optional budget_tokens (0–8000), optional examples (0–12) | core text plus relevant sections and examples |
-| persona_context (v2) | persona_id, query, version 2, optional knowledge_budget_tokens (0–8000), with_personas (at most 8 UUIDs), work (1–60 characters) | base plus relevant knowledge, relationships and the work prompt (Persona Studio rev 4) |
+| persona_context (v2) | persona_id, query, version 2, optional knowledge_budget_tokens (0–8000), with_personas (at most 8 UUIDs), work (1–60 characters), turn | base plus relevant knowledge, relationships and the work prompt (Persona Studio rev 4) |
 | persona_capabilities | | server capabilities, or 12 (legacy server) |
 | persona_card | persona_id | persona card |
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
@@ -111,6 +112,16 @@ private_memory_limit, conversation_not_found) returns 0 with
 `outcome: "refused"` and a `reason`: never save that text as an ordinary memory
 instead. Set `private_chat` only when nobody but the person and this character
 is in the chat or can see it.
+
+Sources (same document, section 3) need a server whose capabilities list
+`memory_sources`; an older one refuses the fields. Add `turn` to a version 2
+`persona_context`: an object with any of `conversation_id`, `work` (boolean) and
+`present` (at most 8 names; `[]` means nobody else), `{}` when nothing is
+known. The answer has `turn_id` (null when the server could not store it). Send
+it back with `save_memory`, `private_memory_save` and `private_memory_recall`.
+`said_by` needs a `turn_id`. A turn the server no longer knows never fails a
+save: that memory's source is unknown. When anyone else is in the chat or can
+see it, use only memories that `memory_sources` calls `shareable`.
 
 `persona_switch_look` (contract section 15) is called only by the device
 answering the user's current turn, never from background work. In

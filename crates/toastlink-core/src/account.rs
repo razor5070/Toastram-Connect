@@ -1141,6 +1141,54 @@ pub struct RetrievedMemory {
     pub origin_ref: Option<String>,
 }
 /// Keep omitted origin fields absent, so legacy writes retain their wire format.
+/// What the host knows about this turn (ToastRAM docs/MEMORY_CONTRACT.md
+/// section 3). Leave out what is unknown; the server records it as reported.
+#[derive(Clone, Debug, Default, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Turn {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<uuid::Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<bool>,
+    /// Who else is there besides the person and this character; empty: nobody.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub present: Option<Vec<String>>,
+}
+const TURN_MAX_PRESENT: usize = 8;
+const TURN_MAX_NAME: usize = 80;
+impl Turn {
+    fn valid(&self) -> bool {
+        self.present.as_ref().is_none_or(|names| {
+            names.len() <= TURN_MAX_PRESENT
+                && names
+                    .iter()
+                    .all(|n| !n.trim().is_empty() && n.trim().chars().count() <= TURN_MAX_NAME)
+        })
+    }
+}
+
+/// The turn a memory comes from: the `turn_id` that context v2 returned, and
+/// who said it (`user`, `character` or `other`). Nothing known: the default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MemorySource<'a> {
+    pub turn_id: Option<uuid::Uuid>,
+    pub said_by: Option<&'a str>,
+}
+impl MemorySource<'_> {
+    fn add_to(&self, body: &mut serde_json::Value) -> Result<(), Error> {
+        if let Some(turn) = self.turn_id {
+            body["turn_id"] = json!(turn);
+        }
+        if let Some(speaker) = self.said_by {
+            if self.turn_id.is_none() || !matches!(speaker, "user" | "character" | "other") {
+                return Err(Error::Protocol);
+            }
+            body["said_by"] = json!(speaker);
+        }
+        Ok(())
+    }
+}
+
 fn memory_save_request(
     persona: uuid::Uuid,
     content: &str,
@@ -1509,26 +1557,59 @@ impl Session {
         origin_kind: Option<&str>,
         origin_ref: Option<&str>,
     ) -> Result<uuid::Uuid, Error> {
+        self.save_memory_from(
+            persona,
+            content,
+            weight,
+            origin_kind,
+            origin_ref,
+            MemorySource::default(),
+        )
+    }
+    /// `source`: send only to a server whose capabilities list
+    /// `memory_sources`. A turn the server no longer knows does not fail the
+    /// save; the memory's source is then unknown (see `memory_sources`).
+    pub fn save_memory_from(
+        &mut self,
+        persona: uuid::Uuid,
+        content: &str,
+        weight: f64,
+        origin_kind: Option<&str>,
+        origin_ref: Option<&str>,
+        source: MemorySource<'_>,
+    ) -> Result<uuid::Uuid, Error> {
         #[derive(Deserialize)]
         struct Saved {
             saved: bool,
             memory_id: uuid::Uuid,
         }
-        let saved: Saved = self.api(
-            "memories/save",
-            Some(memory_save_request(
-                persona,
-                content,
-                weight,
-                origin_kind,
-                origin_ref,
-            )),
-            201,
-        )?;
+        let mut body = memory_save_request(persona, content, weight, origin_kind, origin_ref);
+        source.add_to(&mut body)?;
+        let saved: Saved = self.api("memories/save", Some(body), 201)?;
         if !saved.saved {
             return Err(Error::Protocol);
         }
         Ok(saved.memory_id)
+    }
+    /// Where memories came from, by memory id: `known`, `shareable` and the
+    /// `source` record. An id that is not an ordinary memory of this persona
+    /// is left out. Needs a server whose capabilities list `memory_sources`.
+    pub fn memory_sources(
+        &mut self,
+        persona: uuid::Uuid,
+        memories: &[uuid::Uuid],
+    ) -> Result<serde_json::Value, Error> {
+        if !(1..=MEMORY_SOURCES_MAX).contains(&memories.len()) {
+            return Err(Error::Protocol);
+        }
+        let raw = serde_json::to_vec(&json!({"persona_id": persona, "memory_ids": memories}))
+            .map_err(|_| Error::Protocol)?;
+        self.post_parsed(
+            "memories/sources",
+            raw,
+            MEMORY_SOURCES_RESPONSE_MAX,
+            memory_sources_result,
+        )
     }
     pub fn search(
         &mut self,
@@ -1667,7 +1748,8 @@ impl Session {
     }
     /// Context v2 (section 2): the base for the system prompt plus the
     /// knowledge relevant to `query`. Send only to a server that lists 2.
-    /// `with_personas` (section 17) and `work` (section 19) are sent only when
+    /// `with_personas` (section 17), `work` (section 19) and `turn` (the answer
+    /// then has a `turn_id` for `MemorySource`, or null) are sent only when
     /// given: an older server refuses them (capabilities `context_fields`).
     pub fn persona_context_v2(
         &mut self,
@@ -1676,11 +1758,13 @@ impl Session {
         knowledge_budget_tokens: Option<u32>,
         with_personas: &[uuid::Uuid],
         work: Option<&str>,
+        turn: Option<&Turn>,
     ) -> Result<serde_json::Value, Error> {
         if query.chars().count() > PERSONA_CONTEXT_MAX_QUERY
             || knowledge_budget_tokens.is_some_and(|b| b > PERSONA_CONTEXT_MAX_BUDGET)
             || with_personas.len() > PERSONA_CONTEXT_MAX_PRESENT
             || work.is_some_and(|w| !work_request(w))
+            || turn.is_some_and(|t| !t.valid())
         {
             return Err(Error::Protocol);
         }
@@ -1690,6 +1774,9 @@ impl Session {
         }
         if let Some(work) = work {
             body["work"] = json!(work);
+        }
+        if let Some(turn) = turn {
+            body["turn"] = json!(turn);
         }
         if let Some(budget) = knowledge_budget_tokens {
             body["knowledge_budget_tokens"] = json!(budget);
@@ -1701,6 +1788,11 @@ impl Session {
             || !value["base"]["text"].is_string()
             || !value["knowledge"].is_array()
             || !value["revisions"].is_object()
+            || (turn.is_some()
+                && !value["turn_id"].is_null()
+                && !value["turn_id"]
+                    .as_str()
+                    .is_some_and(|t| uuid::Uuid::parse_str(t).is_ok()))
             || (work.is_some() && !value["work"].is_null() && !value["work"]["text"].is_string())
         {
             return Err(Error::Protocol);
@@ -2104,6 +2196,7 @@ pub enum PrivateMemory<'a> {
         kind: &'a str,
         content: &'a str,
         origin_kind: Option<&'a str>,
+        source: MemorySource<'a>,
     },
     /// `private_chat` states that only the person and this character are in
     /// the chat; anything but true is refused before any request.
@@ -2111,6 +2204,8 @@ pub enum PrivateMemory<'a> {
         query: &'a str,
         private_chat: bool,
         limit: Option<u8>,
+        /// Tells the server which turn was given these memories.
+        turn_id: Option<uuid::Uuid>,
     },
     List {
         limit: Option<u8>,
@@ -2129,6 +2224,28 @@ pub enum PrivateMemory<'a> {
     },
 }
 
+const MEMORY_SOURCES_MAX: usize = 100;
+const MEMORY_SOURCES_RESPONSE_MAX: usize = 2 * 1024 * 1024;
+
+fn memory_sources_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    if status != 200 {
+        return Err(failure_error(status, bytes));
+    }
+    let mut value: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+    let valid = value["sources"].as_object().is_some_and(|rows| {
+        rows.iter().all(|(id, r)| {
+            uuid::Uuid::parse_str(id).is_ok()
+                && r["known"].as_bool() == Some(r["source"].is_object())
+                && r["shareable"].is_boolean()
+        })
+    });
+    if !valid {
+        return Err(Error::Protocol);
+    }
+    Ok(value["sources"].take())
+}
+
 const PRIVATE_MEMORY_MAX_TEXT: usize = 4000;
 // 50 memories of 16384 characters, as the largest set-aside ones can be.
 const PRIVATE_MEMORY_RESPONSE_MAX: usize = 8 * 1024 * 1024;
@@ -2143,8 +2260,10 @@ fn private_memory_body(
             kind,
             content,
             origin_kind,
+            source,
         } => {
             let mut body = json!({"kind": kind, "content": content});
+            source.add_to(&mut body)?;
             if let Some(origin) = origin_kind {
                 body["origin_kind"] = json!(origin);
             }
@@ -2158,8 +2277,12 @@ fn private_memory_body(
             query,
             private_chat,
             limit,
+            turn_id,
         } => {
             let mut body = json!({"query": query, "private_chat": true});
+            if let Some(turn) = turn_id {
+                body["turn_id"] = json!(turn);
+            }
             if let Some(limit) = limit {
                 body["limit"] = json!(limit);
             }
@@ -3500,6 +3623,7 @@ mod studio_rev4_tests {
                 query: "lake",
                 private_chat: true,
                 limit: None,
+                turn_id: None,
             },
         )
         .unwrap();
@@ -3514,16 +3638,28 @@ mod studio_rev4_tests {
                 query: "lake",
                 private_chat: false,
                 limit: None,
+                turn_id: None,
             },
             PrivateMemory::Save {
                 kind: "work",
                 content: "x",
                 origin_kind: None,
+                source: MemorySource::default(),
+            },
+            PrivateMemory::Save {
+                kind: "private",
+                content: "x",
+                origin_kind: None,
+                source: MemorySource {
+                    turn_id: None,
+                    said_by: Some("user"),
+                },
             },
             PrivateMemory::Save {
                 kind: "private",
                 content: " ",
                 origin_kind: None,
+                source: MemorySource::default(),
             },
             PrivateMemory::List {
                 limit: Some(51),
@@ -3536,6 +3672,32 @@ mod studio_rev4_tests {
         ] {
             assert!(private_memory_body(id, &bad).is_err());
         }
+        // Sources: only what is known is sent, and answers are checked.
+        let mut body = json!({});
+        let source = |turn_id, said_by| MemorySource { turn_id, said_by };
+        source(None, None).add_to(&mut body).unwrap();
+        assert_eq!(body, json!({}));
+        source(Some(id), Some("other")).add_to(&mut body).unwrap();
+        assert_eq!(body, json!({"turn_id": id, "said_by": "other"}));
+        assert!(source(Some(id), Some("me")).add_to(&mut body).is_err());
+        let turn = |present: Option<Vec<String>>| Turn {
+            present,
+            ..Turn::default()
+        };
+        assert_eq!(json!(turn(None)), json!({}));
+        assert_eq!(json!(turn(Some(vec![]))), json!({"present": []}));
+        assert!(turn(Some(vec!["Ada".into()])).valid());
+        assert!(!turn(Some(vec![" ".into()])).valid());
+        assert!(!turn(Some(vec!["a".into(); 9])).valid());
+        let row = |known: bool, source: &str| {
+            format!(
+                r#"{{"sources":{{"{id}":{{"known":{known},"shareable":false,"source":{source}}}}}}}"#
+            )
+        };
+        assert!(memory_sources_result(200, row(false, "null").as_bytes()).is_ok());
+        assert!(memory_sources_result(200, row(true, "{}").as_bytes()).is_ok());
+        assert!(memory_sources_result(200, row(true, "null").as_bytes()).is_err());
+        assert!(memory_sources_result(200, b"{}").is_err());
         assert!(valid_scopes(&["profile", "memory", "memory.private"]));
         assert!(!valid_scopes(&["profile", "memory.private"]));
         // 200 must say created false; a mismatch is a protocol error.

@@ -12,8 +12,8 @@ use std::{
     time::Instant,
 };
 use toastlink_core::account::{
-    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, PrivateMemory, Proposal,
-    ProposalStep, Session, VisualKind,
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, MemorySource,
+    PrivateMemory, Proposal, ProposalStep, Session, Turn, VisualKind,
 };
 use uuid::Uuid;
 
@@ -227,6 +227,13 @@ enum Op {
         weight: f64,
         origin_kind: Option<String>,
         origin_ref: Option<String>,
+        turn_id: Option<Uuid>,
+        said_by: Option<String>,
+    },
+    // Where memories came from (ToastRAM docs/MEMORY_CONTRACT.md section 3).
+    MemorySources {
+        persona_id: Uuid,
+        memory_ids: Vec<Uuid>,
     },
     Search {
         persona_id: Uuid,
@@ -246,12 +253,15 @@ enum Op {
         kind: String,
         content: String,
         origin_kind: Option<String>,
+        turn_id: Option<Uuid>,
+        said_by: Option<String>,
     },
     PrivateMemoryRecall {
         persona_id: Uuid,
         query: String,
         private_chat: bool,
         limit: Option<u8>,
+        turn_id: Option<Uuid>,
     },
     PrivateMemoryList {
         persona_id: Uuid,
@@ -303,6 +313,7 @@ enum Op {
         knowledge_budget_tokens: Option<u32>,
         with_personas: Option<Vec<Uuid>>,
         work: Option<String>,
+        turn: Option<Turn>,
     },
     // Persona Studio rev 4 (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 11).
     PersonaCapabilities {},
@@ -495,13 +506,23 @@ impl State {
                 weight,
                 origin_kind,
                 origin_ref,
-            } => json!(s.save_memory_with_origin(
+                turn_id,
+                said_by,
+            } => json!(s.save_memory_from(
                 persona_id,
                 &content,
                 weight,
                 origin_kind.as_deref(),
-                origin_ref.as_deref()
+                origin_ref.as_deref(),
+                MemorySource {
+                    turn_id,
+                    said_by: said_by.as_deref(),
+                },
             )?),
+            Op::MemorySources {
+                persona_id,
+                memory_ids,
+            } => s.memory_sources(persona_id, &memory_ids)?,
             Op::Search {
                 persona_id,
                 query,
@@ -519,12 +540,18 @@ impl State {
                 kind,
                 content,
                 origin_kind,
+                turn_id,
+                said_by,
             } => s.private_memory(
                 persona_id,
                 &PrivateMemory::Save {
                     kind: &kind,
                     content: &content,
                     origin_kind: origin_kind.as_deref(),
+                    source: MemorySource {
+                        turn_id,
+                        said_by: said_by.as_deref(),
+                    },
                 },
             )?,
             Op::PrivateMemoryRecall {
@@ -532,12 +559,14 @@ impl State {
                 query,
                 private_chat,
                 limit,
+                turn_id,
             } => s.private_memory(
                 persona_id,
                 &PrivateMemory::Recall {
                     query: &query,
                     private_chat,
                     limit,
+                    turn_id,
                 },
             )?,
             Op::PrivateMemoryList {
@@ -605,9 +634,12 @@ impl State {
                 knowledge_budget_tokens,
                 with_personas,
                 work,
+                turn,
             } => {
-                let v2_fields =
-                    knowledge_budget_tokens.is_some() || with_personas.is_some() || work.is_some();
+                let v2_fields = knowledge_budget_tokens.is_some()
+                    || with_personas.is_some()
+                    || work.is_some()
+                    || turn.is_some();
                 match context_version(version, budget_tokens, examples, v2_fields)? {
                     1 => s.persona_context(persona_id, &query, budget_tokens, examples)?,
                     _ => s.persona_context_v2(
@@ -616,6 +648,7 @@ impl State {
                         knowledge_budget_tokens,
                         with_personas.as_deref().unwrap_or_default(),
                         work.as_deref(),
+                        turn.as_ref(),
                     )?,
                 }
             }
@@ -1106,6 +1139,11 @@ mod tests {
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":2,
                 "with_personas":["x"]}),
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":2,"work":1}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","version":2,
+                "turn":{"who":"x"}}),
+            json!({"op":"memory_sources","persona_id":persona}),
+            json!({"op":"memory_sources","persona_id":persona,"memory_ids":["x"]}),
+            json!({"op":"save_memory","persona_id":persona,"content":"x","weight":0.5,"turn_id":"x"}),
         ] {
             assert!(serde_json::from_value::<Op>(bad).is_err());
         }
