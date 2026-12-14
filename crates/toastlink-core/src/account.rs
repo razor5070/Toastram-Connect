@@ -1633,18 +1633,30 @@ impl Session {
     }
     /// Context v2 (section 2): the base for the system prompt plus the
     /// knowledge relevant to `query`. Send only to a server that lists 2.
+    /// `with_personas` (section 17) and `work` (section 19) are sent only when
+    /// given: an older server refuses them (capabilities `context_fields`).
     pub fn persona_context_v2(
         &mut self,
         id: uuid::Uuid,
         query: &str,
         knowledge_budget_tokens: Option<u32>,
+        with_personas: &[uuid::Uuid],
+        work: Option<&str>,
     ) -> Result<serde_json::Value, Error> {
         if query.chars().count() > PERSONA_CONTEXT_MAX_QUERY
             || knowledge_budget_tokens.is_some_and(|b| b > PERSONA_CONTEXT_MAX_BUDGET)
+            || with_personas.len() > PERSONA_CONTEXT_MAX_PRESENT
+            || work.is_some_and(|w| !work_request(w))
         {
             return Err(Error::Protocol);
         }
         let mut body = json!({"version": 2, "query": query});
+        if !with_personas.is_empty() {
+            body["with_personas"] = json!(with_personas);
+        }
+        if let Some(work) = work {
+            body["work"] = json!(work);
+        }
         if let Some(budget) = knowledge_budget_tokens {
             body["knowledge_budget_tokens"] = json!(budget);
         }
@@ -1655,6 +1667,7 @@ impl Session {
             || !value["base"]["text"].is_string()
             || !value["knowledge"].is_array()
             || !value["revisions"].is_object()
+            || (work.is_some() && !value["work"].is_null() && !value["work"]["text"].is_string())
         {
             return Err(Error::Protocol);
         }
@@ -1875,6 +1888,13 @@ impl Session {
 const PERSONA_CONTEXT_MAX_QUERY: usize = 4000;
 const PERSONA_CONTEXT_MAX_BUDGET: u32 = 8000;
 const PERSONA_CONTEXT_MAX_EXAMPLES: u8 = 12;
+const PERSONA_CONTEXT_MAX_PRESENT: usize = 8;
+const PERSONA_CONTEXT_MAX_WORK: usize = 60;
+
+/// A `work` request: a category, a profile id, "default" or "auto".
+fn work_request(value: &str) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= PERSONA_CONTEXT_MAX_WORK
+}
 
 /// Minimal response check: an object for the requested persona, with the
 /// named keys and a boolean `studio`. Content is passed through unchanged.
@@ -2864,6 +2884,15 @@ impl Session {
 #[cfg(test)]
 mod studio_rev4_tests {
     use super::*;
+    #[test]
+    fn work_request_bounds() {
+        for good in ["auto", "programming", "Plants", &"é".repeat(60)] {
+            assert!(work_request(good), "{good}");
+        }
+        for bad in ["", "  ", &"x".repeat(61)] {
+            assert!(!work_request(bad), "{bad}");
+        }
+    }
     #[test]
     fn cache_keys_and_failure_detail() {
         assert!(cache_key("1.0.0.0") && cache_key("32.58.5.2"));

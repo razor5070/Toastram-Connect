@@ -269,6 +269,8 @@ enum Op {
         budget_tokens: Option<u32>,
         examples: Option<u8>,
         knowledge_budget_tokens: Option<u32>,
+        with_personas: Option<Vec<Uuid>>,
+        work: Option<String>,
     },
     // Persona Studio rev 4 (ToastRAM docs/PERSONA_STUDIO_V4_API.md section 11).
     PersonaCapabilities {},
@@ -302,15 +304,16 @@ enum Op {
         local_time: Option<String>,
     },
 }
-/// Context v1 takes budget_tokens/examples, v2 knowledge_budget_tokens; never mixed.
+/// Context v1 takes budget_tokens/examples, v2 the fields summed up in `v2_fields`;
+/// never mixed.
 fn context_version(
     version: Option<u8>,
     budget_tokens: Option<u32>,
     examples: Option<u8>,
-    knowledge_budget_tokens: Option<u32>,
+    v2_fields: bool,
 ) -> Result<u8, Error> {
     match version {
-        None | Some(1) if knowledge_budget_tokens.is_none() => Ok(1),
+        None | Some(1) if !v2_fields => Ok(1),
         Some(2) if budget_tokens.is_none() && examples.is_none() => Ok(2),
         _ => Err(Error::Protocol),
     }
@@ -490,10 +493,20 @@ impl State {
                 budget_tokens,
                 examples,
                 knowledge_budget_tokens,
+                with_personas,
+                work,
             } => {
-                match context_version(version, budget_tokens, examples, knowledge_budget_tokens)? {
+                let v2_fields =
+                    knowledge_budget_tokens.is_some() || with_personas.is_some() || work.is_some();
+                match context_version(version, budget_tokens, examples, v2_fields)? {
                     1 => s.persona_context(persona_id, &query, budget_tokens, examples)?,
-                    _ => s.persona_context_v2(persona_id, &query, knowledge_budget_tokens)?,
+                    _ => s.persona_context_v2(
+                        persona_id,
+                        &query,
+                        knowledge_budget_tokens,
+                        with_personas.as_deref().unwrap_or_default(),
+                        work.as_deref(),
+                    )?,
                 }
             }
             Op::PersonaCapabilities {} => s.persona_capabilities()?,
@@ -860,8 +873,16 @@ mod tests {
             Ok(Op::PersonaContext {
                 version: Some(2),
                 knowledge_budget_tokens: Some(1200),
+                with_personas: None,
+                work: None,
                 ..
             })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"persona_context","persona_id":persona,
+                "query":"x","version":2,"with_personas":[persona],"work":"auto"})),
+            Ok(Op::PersonaContext { with_personas: Some(p), work: Some(w), .. })
+                if p == [persona] && w == "auto"
         ));
         assert!(matches!(
             serde_json::from_value::<Op>(json!({"op":"persona_capabilities"})),
@@ -901,6 +922,9 @@ mod tests {
             json!({"op":"persona_switch_look","persona_id":persona,"look_id":"x"}),
             json!({"op":"persona_switch_look","persona_id":persona,"look_id":persona,"extra":1}),
             json!({"op":"persona_context","persona_id":persona,"query":"x","version":300}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","version":2,
+                "with_personas":["x"]}),
+            json!({"op":"persona_context","persona_id":persona,"query":"x","version":2,"work":1}),
         ] {
             assert!(serde_json::from_value::<Op>(bad).is_err());
         }
@@ -913,16 +937,16 @@ mod tests {
                 ..
             })
         ));
-        assert_eq!(context_version(None, Some(10), Some(1), None), Ok(1));
-        assert_eq!(context_version(Some(1), None, None, None), Ok(1));
-        assert_eq!(context_version(Some(2), None, None, Some(500)), Ok(2));
-        assert_eq!(context_version(Some(2), None, None, None), Ok(2));
+        assert_eq!(context_version(None, Some(10), Some(1), false), Ok(1));
+        assert_eq!(context_version(Some(1), None, None, false), Ok(1));
+        assert_eq!(context_version(Some(2), None, None, true), Ok(2));
+        assert_eq!(context_version(Some(2), None, None, false), Ok(2));
         for (v, b, e, k) in [
-            (Some(2), Some(10), None, None),
-            (Some(2), None, Some(1), None),
-            (Some(1), None, None, Some(5)),
-            (None, None, None, Some(5)),
-            (Some(3), None, None, None),
+            (Some(2), Some(10), None, false),
+            (Some(2), None, Some(1), true),
+            (Some(1), None, None, true),
+            (None, None, None, true),
+            (Some(3), None, None, false),
         ] {
             assert_eq!(context_version(v, b, e, k), Err(Error::Protocol));
         }

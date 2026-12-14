@@ -31,7 +31,7 @@ Every call takes an object with an op field. The operations and other fields are
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
 | persona_studio | persona_id | published Persona Studio version, or `studio: false` for a simple persona |
 | persona_context | persona_id, query, optional budget_tokens (0–8000), optional examples (0–12) | core text plus relevant sections and examples |
-| persona_context (v2) | persona_id, query, version 2, optional knowledge_budget_tokens (0–8000) | base plus relevant knowledge (Persona Studio rev 4) |
+| persona_context (v2) | persona_id, query, version 2, optional knowledge_budget_tokens (0–8000), with_personas (at most 8 UUIDs), work (1–60 characters) | base plus relevant knowledge, relationships and the work prompt (Persona Studio rev 4) |
 | persona_capabilities | | server capabilities, or 12 (legacy server) |
 | persona_card | persona_id | persona card |
 | persona_offline | persona_id, optional if_cache_key | offline data, `{"cache":"off",...}`, or `{"unchanged":true,"cache_key":...}` |
@@ -51,8 +51,10 @@ Persona Studio revision 4 (ToastRAM `docs/PERSONA_STUDIO_V4_API.md`, the
 contract Desktop follows): call `persona_capabilities` first; 12 or 1503
 means a legacy server, so keep context v1. Send `version: 2` only to a
 server whose `persona_context_versions` lists 2. v1 fields (`budget_tokens`,
-`examples`) and the v2 field (`knowledge_budget_tokens`) are never mixed
-(3). `persona_offline` sends `if_cache_key` as `If-None-Match`; an
+`examples`) and the v2 fields (`knowledge_budget_tokens`, `with_personas`,
+`work`) are never mixed (3). Send `with_personas` (contract section 17) and
+`work` (section 19) only when the capabilities' `context_fields` list them:
+an older server refuses the request (3). `persona_offline` sends `if_cache_key` as `If-None-Match`; an
 unchanged persona returns `unchanged: true`. Persona change hints arrive on
 `service_events` as events with `"service":"persona"` and the persona's
 current cache key as `revision`. A memory save at the account's storage
