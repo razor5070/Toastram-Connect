@@ -28,6 +28,12 @@ Every call takes an object with an op field. The operations and other fields are
 | save_memory | persona_id, content, weight | memory UUID |
 | search | persona_id, query, limit | memory array |
 | delete_memory | persona_id, memory_id | boolean |
+| private_memory_save | persona_id, kind (private, adult), content (1–4000 characters), optional origin_kind | memory_id, kind (write) |
+| private_memory_recall | persona_id, query, private_chat (must be true), optional limit (1–10) | memories, adult_available |
+| private_memory_list | persona_id, optional limit (1–50), before | memories, next_before, adult_available, hidden |
+| private_memory_delete | persona_id, memory_id | deleted; 12 when there is none (write) |
+| private_memory_set_aside | persona_id, memory_id, kind | memory_id, kind; 12 when there is none (write) |
+| mark_chat | persona_id, conversation_id, mark (ordinary, private, adult) | mark (write) |
 | prepare | persona_id (nullable), messages, memory_query, memory_limit | server-prepared messages, persona_id, memory_count |
 | persona_studio | persona_id | published Persona Studio version, or `studio: false` for a simple persona |
 | persona_context | persona_id, query, optional budget_tokens (0–8000), optional examples (0–12) | core text plus relevant sections and examples |
@@ -95,6 +101,16 @@ in an `appearance` object's `photos`; the bytes are checked against `sha256`
 (3 on a mismatch), and a removed photo returns 12. `persona_lookup` (section
 24) is for a question the persona asks on purpose, never for every message.
 Both need a server whose capabilities list `look_photos` and `lookup`.
+
+The `private_memory_*` operations and `mark_chat` follow ToastRAM
+`docs/MEMORY_CONTRACT.md` section 2. They need the `memory.private` scope, asked
+for explicitly with `authorize_scoped` and unticked by default on the approval
+page, and a server whose capabilities list `private_memories`. Results carry
+`outcome: "ok"`. A server refusal (adult_unavailable, about_minor,
+private_memory_limit, conversation_not_found) returns 0 with
+`outcome: "refused"` and a `reason`: never save that text as an ordinary memory
+instead. Set `private_chat` only when nobody but the person and this character
+is in the chat or can see it.
 
 `persona_switch_look` (contract section 15) is called only by the device
 answering the user's current turn, never from background work. In

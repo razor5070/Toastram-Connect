@@ -54,6 +54,7 @@ const ALL_SCOPES: &[&str] = &[
     "payload.delete",
     "conversation.checkpoint.read",
     "conversation.checkpoint.write",
+    "memory.private",
 ];
 const MAX_SCOPES: usize = 64;
 
@@ -69,6 +70,7 @@ fn valid_scopes(scopes: &[&str]) -> bool {
         && (!scopes.contains(&"conversation.write") || scopes.contains(&"conversation.read"))
         && (!(scopes.contains(&"conversation.generate") || scopes.contains(&"conversation.delete"))
             || scopes.contains(&"conversation.write"))
+        && (!scopes.contains(&"memory.private") || scopes.contains(&"memory"))
         && (!scopes.contains(&"payload.read") || scopes.contains(&"persona"))
         && (!scopes.contains(&"payload.write") || scopes.contains(&"payload.read"))
         && (!scopes.contains(&"payload.delete") || scopes.contains(&"payload.write"))
@@ -1821,8 +1823,17 @@ impl Session {
         response_max: usize,
         parse: fn(u16, &[u8]) -> Result<serde_json::Value, Error>,
     ) -> Result<serde_json::Value, Error> {
+        self.post_parsed(&format!("personas/{id}/{route}"), raw, response_max, parse)
+    }
+    fn post_parsed(
+        &mut self,
+        path: &str,
+        raw: Vec<u8>,
+        response_max: usize,
+        parse: fn(u16, &[u8]) -> Result<serde_json::Value, Error>,
+    ) -> Result<serde_json::Value, Error> {
         self.ready()?;
-        let url = format!("{}/v1/auth/personas/{id}/{route}", self.client.issuer());
+        let url = format!("{}/v1/auth/{path}", self.client.issuer());
         let response = self
             .client
             .client
@@ -1846,6 +1857,23 @@ impl Session {
             zeroize::Zeroize::zeroize(&mut *self.access);
         }
         result
+    }
+    /// Private and adult memories (ToastRAM docs/MEMORY_CONTRACT.md section
+    /// 2). Needs the `memory.private` scope and a server whose capabilities
+    /// list `private_memories`. A refusal (409) is a normal outcome: never
+    /// save the text as an ordinary memory instead.
+    pub fn private_memory(
+        &mut self,
+        id: uuid::Uuid,
+        request: &PrivateMemory<'_>,
+    ) -> Result<serde_json::Value, Error> {
+        let (route, raw) = private_memory_body(id, request)?;
+        self.post_parsed(
+            &format!("memories/private/{route}"),
+            raw,
+            PRIVATE_MEMORY_RESPONSE_MAX,
+            private_memory_result,
+        )
     }
     /// Propose a change to the character's sheet (section 13). Write; the
     /// server stores it pending for the owner. A refusal (409
@@ -2068,6 +2096,149 @@ fn short_identifier(text: &str) -> bool {
         && text
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// One request about private and adult memories.
+pub enum PrivateMemory<'a> {
+    Save {
+        kind: &'a str,
+        content: &'a str,
+        origin_kind: Option<&'a str>,
+    },
+    /// `private_chat` states that only the person and this character are in
+    /// the chat; anything but true is refused before any request.
+    Recall {
+        query: &'a str,
+        private_chat: bool,
+        limit: Option<u8>,
+    },
+    List {
+        limit: Option<u8>,
+        before: Option<uuid::Uuid>,
+    },
+    Delete {
+        memory_id: uuid::Uuid,
+    },
+    SetAside {
+        memory_id: uuid::Uuid,
+        kind: &'a str,
+    },
+    MarkChat {
+        conversation_id: uuid::Uuid,
+        mark: &'a str,
+    },
+}
+
+const PRIVATE_MEMORY_MAX_TEXT: usize = 4000;
+// 50 memories of 16384 characters, as the largest set-aside ones can be.
+const PRIVATE_MEMORY_RESPONSE_MAX: usize = 8 * 1024 * 1024;
+
+fn private_memory_body(
+    id: uuid::Uuid,
+    request: &PrivateMemory<'_>,
+) -> Result<(&'static str, Vec<u8>), Error> {
+    let kind_ok = |kind: &str| matches!(kind, "private" | "adult");
+    let (route, valid, mut body) = match request {
+        PrivateMemory::Save {
+            kind,
+            content,
+            origin_kind,
+        } => {
+            let mut body = json!({"kind": kind, "content": content});
+            if let Some(origin) = origin_kind {
+                body["origin_kind"] = json!(origin);
+            }
+            let valid = kind_ok(kind)
+                && !content.trim().is_empty()
+                && content.trim().chars().count() <= PRIVATE_MEMORY_MAX_TEXT
+                && origin_kind.is_none_or(|o| matches!(o, "user_saved" | "assistant_saved"));
+            ("save", valid, body)
+        }
+        PrivateMemory::Recall {
+            query,
+            private_chat,
+            limit,
+        } => {
+            let mut body = json!({"query": query, "private_chat": true});
+            if let Some(limit) = limit {
+                body["limit"] = json!(limit);
+            }
+            let valid = *private_chat
+                && query.chars().count() <= PERSONA_CONTEXT_MAX_QUERY
+                && limit.is_none_or(|l| (1..=10).contains(&l));
+            ("recall", valid, body)
+        }
+        PrivateMemory::List { limit, before } => {
+            let mut body = json!({});
+            if let Some(limit) = limit {
+                body["limit"] = json!(limit);
+            }
+            if let Some(before) = before {
+                body["before"] = json!(before);
+            }
+            ("list", limit.is_none_or(|l| (1..=50).contains(&l)), body)
+        }
+        PrivateMemory::Delete { memory_id } => ("delete", true, json!({"memory_id": memory_id})),
+        PrivateMemory::SetAside { memory_id, kind } => (
+            "set-aside",
+            kind_ok(kind),
+            json!({"memory_id": memory_id, "kind": kind}),
+        ),
+        PrivateMemory::MarkChat {
+            conversation_id,
+            mark,
+        } => (
+            "mark-chat",
+            matches!(*mark, "ordinary" | "private" | "adult"),
+            json!({"conversation_id": conversation_id, "mark": mark}),
+        ),
+    };
+    if !valid {
+        return Err(Error::Protocol);
+    }
+    body["persona_id"] = json!(id);
+    Ok((
+        route,
+        serde_json::to_vec(&body).map_err(|_| Error::Protocol)?,
+    ))
+}
+
+fn private_memory_result(status: u16, bytes: &[u8]) -> Result<serde_json::Value, Error> {
+    match status {
+        200 | 201 => {
+            let value: serde_json::Value =
+                serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+            let is_id = |v: &serde_json::Value| {
+                v.as_str().is_some_and(|i| uuid::Uuid::parse_str(i).is_ok())
+            };
+            let known = is_id(&value["memory_id"])
+                || value["deleted"] == json!(true)
+                || value["mark"].is_string()
+                || value["memories"].as_array().is_some_and(|rows| {
+                    rows.iter()
+                        .all(|m| is_id(&m["id"]) && m["kind"].is_string() && m["body"].is_string())
+                });
+            if !known {
+                return Err(Error::Protocol);
+            }
+            let mut value = value;
+            value["outcome"] = json!("ok");
+            Ok(value)
+        }
+        409 => {
+            let value: serde_json::Value = serde_json::from_slice(bytes).unwrap_or_default();
+            match value["error"].as_str() {
+                Some(
+                    reason @ ("adult_unavailable"
+                    | "about_minor"
+                    | "private_memory_limit"
+                    | "conversation_not_found"),
+                ) => Ok(json!({"outcome": "refused", "reason": reason})),
+                _ => Err(failure_error(status, bytes)),
+            }
+        }
+        _ => Err(failure_error(status, bytes)),
+    }
 }
 
 /// 201/200 stored (or repeat), 409 `proposal_refused` refused; anything
@@ -3315,6 +3486,58 @@ mod studio_rev4_tests {
             ),
             (Some("stored"), Some("edit"))
         );
+        // Private memories: refusals are outcomes, bad requests never leave.
+        let id = uuid::Uuid::from_u128(7);
+        assert_eq!(
+            private_memory_result(409, br#"{"error":"about_minor"}"#).unwrap(),
+            json!({"outcome": "refused", "reason": "about_minor"})
+        );
+        assert!(private_memory_result(409, br#"{"error":"conflict"}"#).is_err());
+        assert!(private_memory_result(200, b"{}").is_err());
+        let (route, raw) = private_memory_body(
+            id,
+            &PrivateMemory::Recall {
+                query: "lake",
+                private_chat: true,
+                limit: None,
+            },
+        )
+        .unwrap();
+        let sent: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        assert_eq!(route, "recall");
+        assert_eq!(
+            sent,
+            json!({"persona_id": id, "query": "lake", "private_chat": true})
+        );
+        for bad in [
+            PrivateMemory::Recall {
+                query: "lake",
+                private_chat: false,
+                limit: None,
+            },
+            PrivateMemory::Save {
+                kind: "work",
+                content: "x",
+                origin_kind: None,
+            },
+            PrivateMemory::Save {
+                kind: "private",
+                content: " ",
+                origin_kind: None,
+            },
+            PrivateMemory::List {
+                limit: Some(51),
+                before: None,
+            },
+            PrivateMemory::MarkChat {
+                conversation_id: id,
+                mark: "open",
+            },
+        ] {
+            assert!(private_memory_body(id, &bad).is_err());
+        }
+        assert!(valid_scopes(&["profile", "memory", "memory.private"]));
+        assert!(!valid_scopes(&["profile", "memory.private"]));
         // 200 must say created false; a mismatch is a protocol error.
         assert_eq!(
             proposal_result(200, stored.as_bytes()).unwrap_err(),

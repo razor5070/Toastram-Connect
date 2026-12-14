@@ -12,8 +12,8 @@ use std::{
     time::Instant,
 };
 use toastlink_core::account::{
-    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, Proposal, ProposalStep,
-    Session, VisualKind,
+    AccountClient, Actor, ConversationOp, DeviceGrant, Error, IssuedLogin, PrivateMemory, Proposal,
+    ProposalStep, Session, VisualKind,
 };
 use uuid::Uuid;
 
@@ -239,6 +239,38 @@ enum Op {
     },
     RestoreLastMemory {
         persona_id: Uuid,
+    },
+    // Private and adult memories (ToastRAM docs/MEMORY_CONTRACT.md section 2).
+    PrivateMemorySave {
+        persona_id: Uuid,
+        kind: String,
+        content: String,
+        origin_kind: Option<String>,
+    },
+    PrivateMemoryRecall {
+        persona_id: Uuid,
+        query: String,
+        private_chat: bool,
+        limit: Option<u8>,
+    },
+    PrivateMemoryList {
+        persona_id: Uuid,
+        limit: Option<u8>,
+        before: Option<Uuid>,
+    },
+    PrivateMemoryDelete {
+        persona_id: Uuid,
+        memory_id: Uuid,
+    },
+    PrivateMemorySetAside {
+        persona_id: Uuid,
+        memory_id: Uuid,
+        kind: String,
+    },
+    MarkChat {
+        persona_id: Uuid,
+        conversation_id: Uuid,
+        mark: String,
     },
     StoreEvidence {
         persona_id: Uuid,
@@ -482,6 +514,63 @@ impl State {
             Op::RestoreLastMemory { persona_id } => {
                 json!({"memory_id":s.restore_last_memory(persona_id)?})
             }
+            Op::PrivateMemorySave {
+                persona_id,
+                kind,
+                content,
+                origin_kind,
+            } => s.private_memory(
+                persona_id,
+                &PrivateMemory::Save {
+                    kind: &kind,
+                    content: &content,
+                    origin_kind: origin_kind.as_deref(),
+                },
+            )?,
+            Op::PrivateMemoryRecall {
+                persona_id,
+                query,
+                private_chat,
+                limit,
+            } => s.private_memory(
+                persona_id,
+                &PrivateMemory::Recall {
+                    query: &query,
+                    private_chat,
+                    limit,
+                },
+            )?,
+            Op::PrivateMemoryList {
+                persona_id,
+                limit,
+                before,
+            } => s.private_memory(persona_id, &PrivateMemory::List { limit, before })?,
+            Op::PrivateMemoryDelete {
+                persona_id,
+                memory_id,
+            } => s.private_memory(persona_id, &PrivateMemory::Delete { memory_id })?,
+            Op::PrivateMemorySetAside {
+                persona_id,
+                memory_id,
+                kind,
+            } => s.private_memory(
+                persona_id,
+                &PrivateMemory::SetAside {
+                    memory_id,
+                    kind: &kind,
+                },
+            )?,
+            Op::MarkChat {
+                persona_id,
+                conversation_id,
+                mark,
+            } => s.private_memory(
+                persona_id,
+                &PrivateMemory::MarkChat {
+                    conversation_id,
+                    mark: &mark,
+                },
+            )?,
             Op::StoreEvidence {
                 persona_id,
                 answer_id,
@@ -966,6 +1055,20 @@ mod tests {
             Ok(Op::PersonaLookPhoto { photo_id, .. }) if photo_id == persona
         ));
         assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"private_memory_recall","persona_id":persona,
+                "query":"lake","private_chat":true})),
+            Ok(Op::PrivateMemoryRecall {
+                private_chat: true,
+                limit: None,
+                ..
+            })
+        ));
+        assert!(matches!(
+            serde_json::from_value::<Op>(json!({"op":"mark_chat","persona_id":persona,
+                "conversation_id":persona,"mark":"adult"})),
+            Ok(Op::MarkChat { .. })
+        ));
+        assert!(matches!(
             serde_json::from_value::<Op>(json!({"op":"persona_lookup","persona_id":persona,
                 "query":"fish"})),
             Ok(Op::PersonaLookup {
@@ -978,6 +1081,9 @@ mod tests {
                 "sha256":"a"}),
             json!({"op":"persona_look_photo","persona_id":persona,"photo_id":persona}),
             json!({"op":"persona_lookup","persona_id":persona}),
+            json!({"op":"private_memory_recall","persona_id":persona,"query":"x"}),
+            json!({"op":"private_memory_save","persona_id":persona,"kind":"private",
+                "content":"x","private":true}),
             json!({"op":"persona_lookup","persona_id":persona,"query":"x","budget_tokens":1}),
             json!({"op":"persona_capabilities","persona_id":persona}),
             json!({"op":"persona_card"}),
