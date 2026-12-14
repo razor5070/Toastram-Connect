@@ -233,3 +233,8 @@ SDK compatibility work, not server deployment or installer publication.
 ## Near-term cryptographic agility review
 
 See [the coordinated SDK roadmap](docs/CRYPTO_AGILITY_ROADMAP.md) for the owner-approved late December / early January design review. No cryptographic changes are implemented by this entry.
+
+## Roadmap
+
+See the [SDK roadmap](docs/ROADMAP.md). It describes plans, not implemented or
+frozen API contracts.
