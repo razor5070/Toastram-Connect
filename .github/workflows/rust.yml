@@ -13,6 +13,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test SDK package helper
+        run: python -m unittest discover -s tests -p test_sdk_package.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -48,3 +53,13 @@ jobs:
             include/toast_account_v2.h
             include/toast_relay_v1.h
             include/toastlink.hpp
+
+      - name: Assemble versioned native SDK package
+        run: python scripts/package_sdk.py build
+      - name: Retain native SDK package
+        uses: actions/upload-artifact@v4
+        with:
+          name: toastram-connect-package-${{ matrix.os }}-${{ github.sha }}
+          if-no-files-found: error
+          retention-days: 14
+          path: target/sdk-packages/*.zip
