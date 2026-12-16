@@ -1,6 +1,6 @@
 # Account ABI v2
 
-The account client speaks the ToastRAM account-device v1 protocol. Existing toastlink ABI and pairing records remain independent.
+The account client speaks the ToastRAM account-device v1 protocol. (The older toastlink import ABI and pairing were retired.)
 Link the DLL import library and include `toast_account_v2.h`. Calls are blocking. Run network operations on a worker.
 The caller owns every successful open or call handle. Query the byte size with copy, provide a buffer of that size, then release the handle.
 Unknown or previously released handles return protocol error. Output is UTF-8 JSON without a trailing NUL.

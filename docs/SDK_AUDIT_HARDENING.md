@@ -45,7 +45,7 @@ were introduced. Detached response handling is qualified separately below.
    Unknown write outcomes remain uncertain and require receipt reconciliation.
    Timed public-ABI HTTPS tests cover refresh success, refresh 401 and a stale
    discovery response following restore. No automatic replay was added.
-5. Review pairing redemption recovery and explicit corrupt-profile/trust recovery.
+5. Review explicit corrupt-profile/trust recovery (pairing is retired).
    Do not bypass trust validation or silently discard unrelated credentials.
 6. Qualify supported operating systems and toolchains, fixture expiration,
    bounded-copy locking, documentation and remaining input-validation findings.

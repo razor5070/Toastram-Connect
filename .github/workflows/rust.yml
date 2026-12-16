@@ -27,11 +27,10 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Test disposable account and legacy TLS endpoints
+      - name: Test disposable account, generic and relay TLS endpoints
         if: matrix.os == 'windows-latest'
         run: |
           python -m pip install cryptography
-          python tests/disposable_tls.py target/release/toastlink.exe
           python tests/account_tls.py target/release/toastlink_ffi.dll
           python tests/generic_tls.py target/release/toastlink_ffi.dll
           python tests/relay_tls.py target/release/toastlink_ffi.dll
@@ -46,7 +45,6 @@ jobs:
           path: |
             target/release/toastlink_ffi.dll
             target/release/toastlink_ffi.dll.lib
-            target/release/toastlink.exe
             include/toast_account_v2.h
             include/toast_relay_v1.h
             include/toastlink.hpp

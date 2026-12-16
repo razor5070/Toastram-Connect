@@ -119,7 +119,6 @@ cargo build --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 python tests/generic_tls.py target/debug/toastlink_ffi.dll
 python tests/account_tls.py target/debug/toastlink_ffi.dll
-python tests/disposable_tls.py target/debug/toastlink.exe
 ```
 
 The new Rust fixtures test strict shapes/scopes/bounds, absent discovery, stale

@@ -22,11 +22,9 @@ service ABI is required if cancellable concurrent waits need new symbols; do not
 reuse conversation-event cursors as service acknowledgements. Finite blocking
 waits run on host workers, never the UI thread.
 
-Existing account-device and `.toastlink` enrollment bindings are not silently
-equivalent. Their convergence needs a reviewed adapter and explicit scope upgrade,
-without exposing credentials to plugins or granting broader authority to legacy
-tokens. Preserve [account ABI v2](ACCOUNT-ABI-v2.md) and
-[enrollment v1](ENROLLMENT-API-v1.md) behavior throughout.
+Services use the account-device binding only (the `.toastlink` enrollment
+path is retired). Never expose credentials to plugins. Preserve
+[account ABI v2](ACCOUNT-ABI-v2.md) behavior throughout.
 
 Accent-only Settings Sync is the first service consumer. Native callback/stream
 extensions and larger assets follow only when needed and separately reviewed.
