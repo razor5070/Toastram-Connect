@@ -437,6 +437,8 @@ mod tests {
 }
 pub mod account;
 pub mod pairing;
+/// Native inference relay client (account-published, token-authenticated).
+pub mod relay;
 
 /// Optional generic payload and checkpoint validation (no network operations).
 pub mod payload;

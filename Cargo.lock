@@ -1995,6 +1995,7 @@ dependencies = [
  "serde_json_canonicalizer",
  "sha2",
  "tempfile",
+ "tokio",
  "url",
  "uuid",
  "x509-parser",

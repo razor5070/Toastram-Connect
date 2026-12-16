@@ -103,6 +103,10 @@ in an `appearance` object's `photos`; the bytes are checked against `sha256`
 24) is for a question the persona asks on purpose, never for every message.
 Both need a server whose capabilities list `look_photos` and `lookup`.
 
+The `inference` scope (ask for it with `authorize_scoped`; ticked on the
+approval page) lets the device use the inference relay its account server
+publishes, through [Relay ABI v1](RELAY-ABI-v1.md). It never grants memory.
+
 The `private_memory_*` operations and `mark_chat` follow ToastRAM
 `docs/MEMORY_CONTRACT.md` section 2. They need the `memory.private` scope, asked
 for explicitly with `authorize_scoped` and unticked by default on the approval

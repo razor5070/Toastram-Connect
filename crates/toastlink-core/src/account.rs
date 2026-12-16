@@ -55,6 +55,8 @@ const ALL_SCOPES: &[&str] = &[
     "conversation.checkpoint.read",
     "conversation.checkpoint.write",
     "memory.private",
+    // Plain inference through the published relay (relay contract decision 13).
+    "inference",
 ];
 const MAX_SCOPES: usize = 64;
 
@@ -92,7 +94,7 @@ fn same_scopes(left: &str, right: &str) -> bool {
         && left.iter().all(|scope| right.contains(scope))
 }
 
-fn origin(raw: &str) -> Result<String, Error> {
+pub(crate) fn origin(raw: &str) -> Result<String, Error> {
     let url = Url::parse(raw).map_err(|_| Error::Origin)?;
     let canonical = url.origin().ascii_serialization();
     if url.scheme() != "https"
@@ -150,7 +152,7 @@ pub fn last_failure() -> Option<(u16, Option<String>)> {
     LAST_FAILURE.with(|f| f.borrow().clone())
 }
 
-fn record_failure(status: u16, error: Option<&str>) {
+pub(crate) fn record_failure(status: u16, error: Option<&str>) {
     let error = error
         .filter(|e| {
             !e.is_empty()
@@ -2054,6 +2056,20 @@ impl Session {
 }
 
 impl Session {
+    /// Services the account server publishes for this device (ToastRAM
+    /// relay contract decision 10), already checked. Only those the
+    /// device's scopes allow are listed.
+    pub fn endpoints(&mut self) -> Result<Vec<crate::relay::Endpoint>, Error> {
+        let value: serde_json::Value = self.api("endpoints", None, 200)?;
+        crate::relay::endpoints_from(value)
+    }
+    /// Exchange the account token for a short relay token for one
+    /// published relay (decision 13). Needs the `inference` scope.
+    pub(crate) fn relay_token(&mut self, origin: &str) -> Result<crate::relay::RelayToken, Error> {
+        let value: serde_json::Value =
+            self.api("endpoints/token", Some(json!({"origin": origin})), 200)?;
+        crate::relay::token_from(value)
+    }
     pub fn identity(&self) -> &Identity {
         &self.identity
     }

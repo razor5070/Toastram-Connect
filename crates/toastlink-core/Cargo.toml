@@ -17,6 +17,7 @@ x509-parser = { version = "0.18.1", default-features = false }
 uuid = { version = "1", features = ["v4","serde"] }
 zeroize = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "json"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 tempfile = "3"

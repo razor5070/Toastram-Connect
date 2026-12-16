@@ -17,20 +17,26 @@ use toastlink_core::account::{
 };
 use uuid::Uuid;
 
-struct State {
+pub(crate) struct State {
     client: AccountClient,
     pending: Option<DeviceGrant>,
     issued: Option<IssuedLogin>,
-    session: Option<Session>,
+    pub(crate) session: Option<Session>,
 }
-enum Object {
+pub(crate) enum Object {
     Client(Arc<Mutex<State>>),
     Bytes(Vec<u8>),
+    // Relay ABI v1 (relay.rs): the relay keeps its account for token renewal.
+    Relay(Arc<toastlink_core::relay::Relay>, Arc<Mutex<State>>),
+    Stream(
+        Arc<Mutex<toastlink_core::relay::ChatStream>>,
+        toastlink_core::relay::Canceller,
+    ),
 }
-static OBJECTS: LazyLock<Mutex<HashMap<u64, Object>>> =
+pub(crate) static OBJECTS: LazyLock<Mutex<HashMap<u64, Object>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT: AtomicU64 = AtomicU64::new(1);
-fn insert(obj: Object) -> Result<u64, Error> {
+pub(crate) fn insert(obj: Object) -> Result<u64, Error> {
     let id = NEXT
         .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| Error::Storage)?;
@@ -81,7 +87,7 @@ std::thread_local! {
     static LAST_ERRORS: std::cell::RefCell<HashMap<u64, Vec<u8>>> =
         std::cell::RefCell::new(HashMap::new());
 }
-fn remember(handle: u64, code: i32) {
+pub(crate) fn remember(handle: u64, code: i32) {
     LAST_ERRORS.with(|errors| {
         let mut errors = errors.borrow_mut();
         if code == 0 {
@@ -99,12 +105,12 @@ fn remember(handle: u64, code: i32) {
         }
     });
 }
-fn boundary(f: impl FnOnce() -> Result<(), Error>) -> i32 {
+pub(crate) fn boundary(f: impl FnOnce() -> Result<(), Error>) -> i32 {
     catch_unwind(AssertUnwindSafe(f))
         .map(|r| r.err().map_or(0, error))
         .unwrap_or(14)
 }
-unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Error> {
+pub(crate) unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a [u8], Error> {
     if data.is_null() || len == 0 || len > 1_048_576 {
         return Err(Error::Protocol);
     }
@@ -850,7 +856,7 @@ pub unsafe extern "C" fn toast_account_v2_last_error(handle: u64, out: *mut u64)
     boundary(|| {
         if !matches!(
             OBJECTS.lock().map_err(|_| Error::Storage)?.get(&handle),
-            Some(Object::Client(_))
+            Some(Object::Client(_) | Object::Relay(..))
         ) {
             return Err(Error::Protocol);
         }
@@ -935,12 +941,16 @@ pub unsafe extern "C" fn toast_account_v2_copy(
 pub extern "C" fn toast_account_v2_release(handle: u64) -> i32 {
     LAST_ERRORS.with(|errors| errors.borrow_mut().remove(&handle));
     boundary(|| {
-        OBJECTS
+        let removed = OBJECTS
             .lock()
             .map_err(|_| Error::Storage)?
             .remove(&handle)
-            .map(|_| ())
-            .ok_or(Error::Protocol)
+            .ok_or(Error::Protocol)?;
+        if let Object::Stream(_, canceller) = &removed {
+            // Releasing a stream closes its connection.
+            canceller.cancel();
+        }
+        Ok(())
     })
 }
 
