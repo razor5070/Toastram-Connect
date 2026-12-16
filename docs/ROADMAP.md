@@ -14,12 +14,24 @@ API here is frozen, built or approved for release.
 - The server's contract comes first. The SDK then follows it, and the interop job
   proves both together.
 
+## Done
+
+- [x] Persona Studio reference photos and explicit sheet lookups (5612a53).
+- [x] Private and adult memories, and chat marks (990733c).
+- [x] Where a memory came from: turn id, work and who else was present (3179fe1).
+- [x] Relay ABI v1: the account's published inference relay, with streaming
+  (bc6bdac, 2026-12-15).
+- [x] Pairing and the `.toastlink` connection-file import retired; the SDK now
+  has only the account, relay and payload modules (89c70f2, 2026-12-16). See
+  [RETIREMENT_REVIEW.md](RETIREMENT_REVIEW.md).
+
 ## Memory (ToastRAM stages 3 and 4)
 
-- [ ] Return the server's turn id when saving a memory, and report whether the
+- [x] Return the server's turn id when saving a memory, and report whether the
   turn was work and who else was present. The server marks these as reported by
   the app.
-- [ ] Private mark, use in chat, work or both, pin, and one free tag field.
+- [x] Private mark (990733c).
+- [ ] Use in chat, work or both, pin, and one free tag field.
 - [ ] Two search modes, `associative` and `exact`. Exact results carry source,
   date and whether the entry was replaced, and an empty answer is a normal answer.
 - [ ] Corrections: list the "is this still true?" questions and send the answer.
