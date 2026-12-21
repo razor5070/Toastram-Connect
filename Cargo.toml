@@ -4,3 +4,22 @@ members = [
     "crates/toastlink-core",
     "crates/toastlink-ffi",
 ]
+
+# Clippy at its defaults finds nothing here. These lints cover what matters for
+# an SDK that is mostly a C ABI: unsafe code, panics that could cross the FFI
+# boundary, and integer casts on lengths and handles. They are warnings, read by
+# SonarQube through the toastram-connect-sonar job; they do not fail builds.
+# Test code may unwrap, expect and panic (clippy.toml).
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+missing_safety_doc = "warn"
+borrow_as_ptr = "warn"
+ptr_as_ptr = "warn"
+as_ptr_cast_mut = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+cast_possible_truncation = "warn"
+cast_possible_wrap = "warn"
+cast_sign_loss = "warn"

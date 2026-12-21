@@ -8,6 +8,9 @@ description = "Opaque C ABI for ToastRAM Connect"
 [lib]
 crate-type = ["rlib", "cdylib", "staticlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 toastlink-core = { path = "../toastlink-core" }
 

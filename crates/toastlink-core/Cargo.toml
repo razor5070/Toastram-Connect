@@ -5,6 +5,9 @@ edition = "2021"
 publish = false
 description = "Offline connection-file integrity primitives for ToastRAM Connect"
 
+[lints]
+workspace = true
+
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 rustls-pemfile = "2"
