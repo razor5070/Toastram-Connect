@@ -161,7 +161,9 @@ impl Drop for SessionTransport {
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 impl SessionTransport {
@@ -315,7 +317,11 @@ async fn fetch(request: reqwest::RequestBuilder) -> Fetch {
         return Fetch::Failed;
     };
     let status = response.status().as_u16();
-    let limit = if status == 200 { MAX_DISCOVERY } else { MAX_REFUSAL };
+    let limit = if status == 200 {
+        MAX_DISCOVERY
+    } else {
+        MAX_REFUSAL
+    };
     let Ok(bytes) = read_limited(response, limit).await else {
         return Fetch::Failed;
     };
@@ -364,10 +370,7 @@ async fn services_wire(target: &Target) -> Result<Value, Value> {
     }
 }
 
-fn blocking_discovery(
-    target: Target,
-    services: bool,
-) -> Result<Value, Error> {
+fn blocking_discovery(target: Target, services: bool) -> Result<Value, Error> {
     let session = target.session().map_err(|_| Error::LoginRequired)?;
     // An explicit read always asks the server again (section 3.3).
     if services {
@@ -386,7 +389,10 @@ fn blocking_discovery(
         Ok(value) => Ok(to_developer(value)),
         Err(status) => {
             let code = status["error"].as_str().unwrap_or_default().to_owned();
-            match status["httpStatus"].as_u64().and_then(|s| u16::try_from(s).ok()) {
+            match status["httpStatus"]
+                .as_u64()
+                .and_then(|s| u16::try_from(s).ok())
+            {
                 Some(http) => {
                     let body = json!({"error": code});
                     Err(failure_error(http, body.to_string().as_bytes()))
@@ -453,7 +459,11 @@ fn declared(
             None if none => false,
             _ => return None,
         };
-        matches!(shape, "none" | "bounded" | "stream").then_some((none, messages, shape == "bounded"))
+        matches!(shape, "none" | "bounded" | "stream").then_some((
+            none,
+            messages,
+            shape == "bounded",
+        ))
     };
     let unavailable = || local("error", Some("unsupported_feature"));
     let (input_none, input_messages, _) = side(&io["input"]).ok_or_else(unavailable)?;
@@ -464,7 +474,10 @@ fn declared(
         _ => return Err(unavailable()),
     };
     if !matches!(io["lifetime"].as_str(), Some("transfer" | "channel"))
-        || !matches!(op["retention"].as_str(), None | Some("none" | "temporary" | "core"))
+        || !matches!(
+            op["retention"].as_str(),
+            None | Some("none" | "temporary" | "core")
+        )
     {
         return Err(unavailable());
     }
@@ -477,7 +490,9 @@ fn declared(
     let max_message = io["output"]["max_message_bytes"]
         .as_u64()
         .or_else(|| io["output"]["max_bytes"].as_u64())
-        .map_or(MAX_VALUE, |n| usize::try_from(n).unwrap_or(MAX_VALUE).min(MAX_VALUE));
+        .map_or(MAX_VALUE, |n| {
+            usize::try_from(n).unwrap_or(MAX_VALUE).min(MAX_VALUE)
+        });
     Ok(Declared {
         flow_concurrent,
         input_none,
@@ -701,7 +716,10 @@ impl Operation {
         if state.input_finished || state.status.is_some() || state.cancelled {
             return Ok(Wait::Ended);
         }
-        if state.input_length.is_some_and(|length| length != state.input_total) {
+        if state
+            .input_length
+            .is_some_and(|length| length != state.input_total)
+        {
             return Err(Error::Protocol);
         }
         state.input_finished = true;
@@ -819,7 +837,11 @@ impl Session {
             return Err(Error::Protocol);
         };
         let service = match meta.remove("service") {
-            Some(Value::String(s)) if name_ok(&s, b".-") && s.bytes().all(|b| !b.is_ascii_uppercase()) => s,
+            Some(Value::String(s))
+                if name_ok(&s, b".-") && s.bytes().all(|b| !b.is_ascii_uppercase()) =>
+            {
+                s
+            }
             _ => return Err(Error::Protocol),
         };
         let operation = match meta.remove("operation") {
@@ -831,7 +853,10 @@ impl Session {
             Some(Value::Number(n)) => Some(n.as_u64().ok_or(Error::Protocol)?),
             Some(_) => return Err(Error::Protocol),
         };
-        if meta.get("transport").is_some_and(|t| t != &json!(TRANSPORT)) {
+        if meta
+            .get("transport")
+            .is_some_and(|t| t != &json!(TRANSPORT))
+        {
             return Err(Error::Protocol);
         }
         let target = self.operation_target()?;
@@ -950,8 +975,8 @@ impl<'a> Receiver<'a> {
         match frame.kind {
             frames::KEEPALIVE => {}
             frames::META => {
-                let value = crate::payload::parse_json_strict(&frame.payload, MAX_META)
-                    .map_err(|_| ())?;
+                let value =
+                    crate::payload::parse_json_strict(&frame.payload, MAX_META).map_err(|_| ())?;
                 if self.meta_seen || self.ended || !value.is_object() {
                     return Err(());
                 }
@@ -1112,47 +1137,44 @@ async fn post(
             messages: declared.input_messages,
         };
         let first = frames::encode(frames::META, 0, &meta);
-        futures_util::stream::unfold(
-            (Some(first), false),
-            move |(first, ended)| {
-                let shared = shared.clone();
-                let misuse = misuse.clone();
-                let accepted = accepted.clone();
-                async move {
-                    if let Some(first) = first {
-                        return Some((Ok::<_, std::io::Error>(first), (None, ended)));
+        futures_util::stream::unfold((Some(first), false), move |(first, ended)| {
+            let shared = shared.clone();
+            let misuse = misuse.clone();
+            let accepted = accepted.clone();
+            async move {
+                if let Some(first) = first {
+                    return Some((Ok::<_, std::io::Error>(first), (None, ended)));
+                }
+                while !accepted.0.load(Ordering::Acquire) {
+                    if lock(&shared.state).cancelled {
+                        return Some((Err(std::io::Error::other("cancelled")), (None, true)));
                     }
-                    while !accepted.0.load(Ordering::Acquire) {
-                        if lock(&shared.state).cancelled {
-                            return Some((Err(std::io::Error::other("cancelled")), (None, true)));
-                        }
-                        let _ = tokio::time::timeout(keepalive, accepted.1.notified()).await;
+                    let _ = tokio::time::timeout(keepalive, accepted.1.notified()).await;
+                }
+                let mut ended = ended;
+                loop {
+                    if lock(&shared.state).cancelled {
+                        return Some((Err(std::io::Error::other("cancelled")), (None, true)));
                     }
-                    let mut ended = ended;
-                    loop {
-                        if lock(&shared.state).cancelled {
-                            return Some((Err(std::io::Error::other("cancelled")), (None, true)));
+                    match next_input(&shared, side, frame_cap, &mut ended) {
+                        Some(batch) if batch.is_empty() => {
+                            misuse.store(true, Ordering::Release);
+                            return Some((Err(std::io::Error::other("misuse")), (None, true)));
                         }
-                        match next_input(&shared, side, frame_cap, &mut ended) {
-                            Some(batch) if batch.is_empty() => {
-                                misuse.store(true, Ordering::Release);
-                                return Some((Err(std::io::Error::other("misuse")), (None, true)));
-                            }
-                            Some(batch) => return Some((Ok(batch.concat()), (None, ended))),
-                            None if ended => return None,
-                            None => {}
-                        }
-                        if tokio::time::timeout(keepalive, shared.input_ready.notified())
-                            .await
-                            .is_err()
-                        {
-                            let ping = frames::encode(frames::KEEPALIVE, 0, b"");
-                            return Some((Ok(ping), (None, ended)));
-                        }
+                        Some(batch) => return Some((Ok(batch.concat()), (None, ended))),
+                        None if ended => return None,
+                        None => {}
+                    }
+                    if tokio::time::timeout(keepalive, shared.input_ready.notified())
+                        .await
+                        .is_err()
+                    {
+                        let ping = frames::encode(frames::KEEPALIVE, 0, b"");
+                        return Some((Ok(ping), (None, ended)));
                     }
                 }
-            },
-        )
+            }
+        })
     };
     let request = target
         .http
@@ -1177,7 +1199,9 @@ async fn post(
     };
     let status = response.status().as_u16();
     if status != 200 {
-        let bytes = read_limited(response, MAX_REFUSAL).await.unwrap_or_default();
+        let bytes = read_limited(response, MAX_REFUSAL)
+            .await
+            .unwrap_or_default();
         if status == 401 {
             record_failure(401, Some("invalid_token"));
         }
@@ -1240,7 +1264,10 @@ async fn websocket(
         return local("error", Some("protocol"));
     };
     request.headers_mut().insert("authorization", bearer);
-    let tls = match target.session().and_then(|s| s.tls().map_err(|_| local("error", Some("unreachable")))) {
+    let tls = match target
+        .session()
+        .and_then(|s| s.tls().map_err(|_| local("error", Some("unreachable"))))
+    {
         Ok(tls) => tls,
         Err(status) => return status,
     };
@@ -1279,7 +1306,9 @@ async fn websocket(
     let mut ended = false;
     let mut receiver = Receiver::new(shared, declared);
     if sink
-        .send(Message::Binary(frames::encode(frames::META, 0, &meta).into()))
+        .send(Message::Binary(
+            frames::encode(frames::META, 0, &meta).into(),
+        ))
         .await
         .is_err()
     {
@@ -1387,8 +1416,14 @@ mod tests {
         assert_eq!(developer["args"]["keep_me"], json!(1));
         assert_eq!(developer["result"]["also_kept"], json!(2));
         assert_eq!(developer["io"]["input"]["maxBytes"], json!(3));
-        assert_eq!(developer["extensions"]["razglass.model"]["model_callable"], json!(true));
-        assert_eq!(developer["mustUnderstand"][0], json!("toastram.some_feature"));
+        assert_eq!(
+            developer["extensions"]["razglass.model"]["model_callable"],
+            json!(true)
+        );
+        assert_eq!(
+            developer["mustUnderstand"][0],
+            json!("toastram.some_feature")
+        );
         assert_eq!(to_wire(developer), wire);
     }
 
@@ -1409,25 +1444,41 @@ mod tests {
         let (c, s) = discovery("after_input", bytes.clone(), bytes.clone());
         let d = declared(&c, &s, "loopback", "echo").ok().unwrap();
         assert!(!d.flow_concurrent && !d.input_messages && d.output_bounded);
-        assert_eq!(declared(&c, &s, "loopback", "nope").err().unwrap()["error"],
-                   json!("service_unavailable"));
+        assert_eq!(
+            declared(&c, &s, "loopback", "nope").err().unwrap()["error"],
+            json!("service_unavailable")
+        );
         let (c, s) = discovery("sideways", bytes.clone(), bytes.clone());
-        assert_eq!(declared(&c, &s, "loopback", "echo").err().unwrap()["error"],
-                   json!("unsupported_feature"));
-        let (c, s) = discovery("after_input", json!({"shape": "pipe", "content": "bytes"}), bytes.clone());
+        assert_eq!(
+            declared(&c, &s, "loopback", "echo").err().unwrap()["error"],
+            json!("unsupported_feature")
+        );
+        let (c, s) = discovery(
+            "after_input",
+            json!({"shape": "pipe", "content": "bytes"}),
+            bytes.clone(),
+        );
         assert!(declared(&c, &s, "loopback", "echo").is_err());
         let (mut c, s) = discovery("after_input", bytes.clone(), bytes);
         c["transport"]["versions"] = json!([3]);
-        assert_eq!(declared(&c, &s, "loopback", "echo").err().unwrap()["error"],
-                   json!("unsupported_transport"));
+        assert_eq!(
+            declared(&c, &s, "loopback", "echo").err().unwrap()["error"],
+            json!("unsupported_transport")
+        );
     }
 
     #[test]
     fn refusals_become_statuses() {
-        let status = refusal(409, br#"{"error":"conflict","reason":"revision_conflict","retry_after_ms":5}"#);
+        let status = refusal(
+            409,
+            br#"{"error":"conflict","reason":"revision_conflict","retry_after_ms":5}"#,
+        );
         assert_eq!(status["status"], json!("error"));
         assert_eq!(status["httpStatus"], json!(409));
         assert_eq!(status["retryAfterMs"], json!(5));
-        assert_eq!(refusal(502, b"<html>")["error"], json!("temporarily_unavailable"));
+        assert_eq!(
+            refusal(502, b"<html>")["error"],
+            json!("temporarily_unavailable")
+        );
     }
 }
