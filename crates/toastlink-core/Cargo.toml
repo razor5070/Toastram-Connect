@@ -15,8 +15,14 @@ sha2 = "0.10"
 url = "2"
 uuid = { version = "1", features = ["v4","serde"] }
 zeroize = "1"
-reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "json"] }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "json", "stream"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+# Contract V2 transport (ToastRAM docs/SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md):
+# the WebSocket binding, on the same rustls as reqwest (owner, 2026-12-21).
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 

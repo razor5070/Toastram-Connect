@@ -17,6 +17,8 @@ pub use generic::{GenericDiscovery, GenericLimits};
 #[path = "services.rs"]
 mod services;
 pub use services::{ServiceRequest, ServiceResponse};
+#[path = "operation.rs"]
+pub mod operation;
 
 pub const HOSTED_ORIGIN: &str = "https://accounts.raznet.online";
 const GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
@@ -238,6 +240,8 @@ pub struct AccountClient {
     client: Client,
     config: Discovery,
     binding: String,
+    /// The operator's CA, kept for the V2 WebSocket binding's TLS.
+    ca_pem: Option<std::sync::Arc<Vec<u8>>>,
 }
 impl AccountClient {
     /// Optional CA comes from the operator, independently of discovery.
@@ -264,6 +268,7 @@ impl AccountClient {
             client,
             config,
             binding,
+            ca_pem: ca_pem.map(|pem| std::sync::Arc::new(pem.to_vec())),
         })
     }
     pub fn issuer(&self) -> &str {
@@ -530,6 +535,8 @@ pub struct Session {
     generic_discovery: Option<(generic::GenericDiscovery, Zeroizing<String>)>,
     announcement_epoch: u64,
     announcement_candidates: std::collections::BTreeMap<uuid::Uuid, announcements::Candidate>,
+    /// V2 transport: discovery cache and open operations (operation.rs).
+    transport: std::sync::Arc<operation::SessionTransport>,
 }
 impl AccountClient {
     fn identity(&self, tokens: &Tokens) -> Result<Identity, Error> {
@@ -558,6 +565,7 @@ impl AccountClient {
             generic_discovery: None,
             announcement_epoch: 0,
             announcement_candidates: std::collections::BTreeMap::new(),
+            transport: operation::SessionTransport::new(self.issuer(), self.ca_pem.clone()),
         }
     }
 }
@@ -865,6 +873,8 @@ impl Session {
                 });
         refreshed.announcement_epoch = self.announcement_epoch;
         refreshed.announcement_candidates = std::mem::take(&mut self.announcement_candidates);
+        // Same account, device and scopes: open operations carry over.
+        refreshed.transport = self.transport.clone();
         *self = refreshed;
         Ok(())
     }

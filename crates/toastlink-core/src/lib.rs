@@ -2,6 +2,8 @@
 //! memories and services) and the native inference relay client.
 
 pub mod account;
+/// Contract V2 frames (the operation transport's wire unit).
+pub mod frames;
 /// Native inference relay client (account-published, token-authenticated).
 pub mod relay;
 

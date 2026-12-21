@@ -47,7 +47,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["source_commit"], "a" * 40)
         self.assertEqual(result["architecture"], "x86_64")
         self.assertEqual(result["platform"], "windows")
-        self.assertEqual(len(result["sha256"]), 8)
+        self.assertEqual(len(result["sha256"]), 9)
         with zipfile.ZipFile(archive) as z:
             self.assertIsNone(z.testzip())
 

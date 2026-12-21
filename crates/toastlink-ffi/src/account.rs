@@ -32,6 +32,9 @@ pub(crate) enum Object {
         Arc<Mutex<toastlink_core::relay::ChatStream>>,
         toastlink_core::relay::Canceller,
     ),
+    // Contract V2 operation (operation.rs). Dropping the last reference
+    // cancels it if it is still open.
+    Operation(Arc<toastlink_core::account::operation::Operation>),
 }
 pub(crate) static OBJECTS: LazyLock<Mutex<HashMap<u64, Object>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -175,6 +178,9 @@ enum Op {
     ForgetLocal,
     ListPersonas,
     ActivePersona,
+    // Contract V2 discovery (SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md, section 3).
+    Capabilities {},
+    Services {},
     // Generic plugin services (ToastRAM SHARED_PLUGIN_CONTRACT_DRAFT.md).
     ServiceDiscovery {},
     ServiceCall {
@@ -795,6 +801,17 @@ pub unsafe extern "C" fn toast_account_v2_call(
                     .as_mut()
                     .ok_or(Error::LoginRequired)?
                     .finish_announcement(response)?
+            }
+            Op::Capabilities {} | Op::Services {} => {
+                let request = {
+                    let mut state = client.lock().map_err(|_| Error::Storage)?;
+                    state
+                        .session
+                        .as_mut()
+                        .ok_or(Error::LoginRequired)?
+                        .transport_discovery(matches!(op, Op::Services {}))?
+                };
+                request.wait()?
             }
             // Built under the lock, sent without it: an events long-poll must
             // not block other calls on the same account handle.

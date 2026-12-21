@@ -1668,6 +1668,7 @@ mod session_tests {
                     .unwrap(),
                 config,
                 binding: "synthetic".into(),
+                ca_pem: None,
             },
             identity: Identity {
                 account_id: u(1),
@@ -1681,6 +1682,7 @@ mod session_tests {
             generic_discovery: Some((discovery(&scope), Zeroizing::new("synthetic-only".into()))),
             announcement_epoch: 0,
             announcement_candidates: Default::default(),
+            transport: super::operation::SessionTransport::new(issuer, None),
         }
     }
     #[test]

@@ -6,3 +6,5 @@
 mod account;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod relay;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod operation;

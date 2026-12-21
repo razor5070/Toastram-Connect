@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "toastram-connect"
 REGISTRY = "https://git.raznet.online"
 OWNER = "razor5070"
-HEADERS = ("toast_account_v2.h", "toast_relay_v1.h", "toastlink.hpp")
+HEADERS = ("toast_account_v2.h", "toast_relay_v1.h", "toast_op.h", "toastlink.hpp")
 LIBRARIES = {
     "windows": ("toastlink_ffi.dll", "toastlink_ffi.dll.lib"),
     "linux": ("libtoastlink_ffi.so",),
