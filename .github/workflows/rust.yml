@@ -25,6 +25,15 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build release native libraries
         run: cargo build --workspace --release --locked
+      - name: Function schema matches the headers and the built library
+        shell: bash
+        run: |
+          case "${{ runner.os }}" in
+            Windows) lib=target/release/toastlink_ffi.dll ;;
+            macOS) lib=target/release/libtoastlink_ffi.dylib ;;
+            *) lib=target/release/libtoastlink_ffi.so ;;
+          esac
+          python scripts/function_schema.py check --library "$lib"
       - name: Verify formatting
         if: matrix.os == 'ubuntu-latest'
         run: cargo fmt --all -- --check
@@ -50,9 +59,12 @@ jobs:
           path: |
             target/release/toastlink_ffi.dll
             target/release/toastlink_ffi.dll.lib
+            include/toast.h
             include/toast_account_v2.h
             include/toast_relay_v1.h
+            include/toast_op.h
             include/toastlink.hpp
+            schema/function-schema.json
 
       - name: Assemble versioned native SDK package
         run: python scripts/package_sdk.py build

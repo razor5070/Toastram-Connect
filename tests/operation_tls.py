@@ -52,6 +52,7 @@ read = bind("toastOpRead", [u64, u32, P(u64), P(u32)])
 status_of = bind("toastOpStatus", [u64, u32, P(u64)])
 cancel = bind("toastOpCancel", [u64])
 copy = bind("toastCopy", [u64, c.c_void_p, size, P(size)])
+version = bind("toastVersion", [P(u64)])
 release = bind("toastRelease", [u64])
 WAIT, END = 18, 19
 META, BYTES, MESSAGE, PROGRESS = 1, 2, 3, 4
@@ -397,6 +398,45 @@ def _(client):
     time.sleep(0.5)
     assert release(op) == 0
     del before
+
+
+@check("toastVersion names this build's function schema")
+def _(client):
+    handle = u64()
+    assert version(c.byref(handle)) == 0
+    built = json.loads(take(handle.value))
+    schema = json.loads((HERE.parent / "schema" / "function-schema.json").read_text(encoding="utf-8"))
+    assert built["schemaId"] == schema["schemaId"] and built["transports"] == [2], built
+    assert version(None) == 3
+
+
+@check("maxValueBytes: refused outside 1..128 MiB, and it lowers the cap")
+def _(client):
+    for bad in (0, 128 * MiB + 1):
+        raw = json.dumps(dict(json.loads(options), maxValueBytes=bad)).encode()
+        assert open_client(raw, len(raw), c.byref(u64())) == 3, bad
+    raw = json.dumps(dict(json.loads(options), maxValueBytes=MiB)).encode()
+    small = u64()
+    assert open_client(raw, len(raw), c.byref(small)) == 0
+    try:
+        account_call(small.value, "restore")  # same vault entry, no second sign-in
+        op = start(small.value, {"service": "loopback", "operation": "echoMessage",
+                                 "input": {"mediaType": "application/json"}})
+        accepted = size()
+        assert write(op, b"x" * (2 * MiB), 2 * MiB, 1, 0, c.byref(accepted)) == 3
+        cancel(op)
+        release(op)
+        # A bounded download above the cap ends as a protocol error.
+        op = start(small.value, {"service": "loopback", "operation": "echo",
+                                 "input": {"mediaType": "application/octet-stream"}})
+        send(op, os.urandom(2 * MiB))
+        finish(op)
+        drain(op)
+        status = final(op)
+        assert status == {"status": "error", "error": "protocol", "local": True}, status
+        release(op)
+    finally:
+        release(small.value)
 
 
 def session_end(client):

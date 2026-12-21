@@ -194,20 +194,3 @@ pub extern "C" fn toastOpCancel(op: u64) -> i32 {
         Ok(())
     })
 }
-
-/// Copy a result handle's bytes. Capacity zero asks for the size.
-#[no_mangle]
-pub unsafe extern "C" fn toastCopy(
-    result: u64,
-    destination: *mut u8,
-    capacity: usize,
-    size: *mut usize,
-) -> i32 {
-    unsafe { crate::account::toast_account_v2_copy(result, destination, capacity, size) }
-}
-
-/// Release any handle exactly once. Releasing an open operation cancels it.
-#[no_mangle]
-pub extern "C" fn toastRelease(handle: u64) -> i32 {
-    crate::account::toast_account_v2_release(handle)
-}

@@ -1,0 +1,481 @@
+{
+  "format": 1,
+  "sdkVersion": "0.1.0",
+  "schemaId": "fs-e70708c3a9a4382e",
+  "headers": [
+    "toast.h",
+    "toast_account_v2.h",
+    "toast_relay_v1.h",
+    "toast_op.h"
+  ],
+  "functions": [
+    {
+      "name": "toastCopy",
+      "header": "toast.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "result",
+          "type": "uint64_t"
+        },
+        {
+          "name": "destination",
+          "type": "uint8_t*"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t"
+        },
+        {
+          "name": "size",
+          "type": "size_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpBegin",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "account",
+          "type": "uint64_t"
+        },
+        {
+          "name": "meta",
+          "type": "const uint8_t*"
+        },
+        {
+          "name": "metaSize",
+          "type": "size_t"
+        },
+        {
+          "name": "op",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpCancel",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "type": "uint64_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpFinishInput",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "type": "uint64_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpRead",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "type": "uint64_t"
+        },
+        {
+          "name": "waitMs",
+          "type": "uint32_t"
+        },
+        {
+          "name": "piece",
+          "type": "uint64_t*"
+        },
+        {
+          "name": "kind",
+          "type": "uint32_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpStatus",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "type": "uint64_t"
+        },
+        {
+          "name": "waitMs",
+          "type": "uint32_t"
+        },
+        {
+          "name": "status",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastOpWrite",
+      "header": "toast_op.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "op",
+          "type": "uint64_t"
+        },
+        {
+          "name": "data",
+          "type": "const uint8_t*"
+        },
+        {
+          "name": "dataSize",
+          "type": "size_t"
+        },
+        {
+          "name": "flags",
+          "type": "uint32_t"
+        },
+        {
+          "name": "waitMs",
+          "type": "uint32_t"
+        },
+        {
+          "name": "accepted",
+          "type": "size_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastRelease",
+      "header": "toast.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "handle",
+          "type": "uint64_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toastVersion",
+      "header": "toast.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "result",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_call",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "client",
+          "type": "uint64_t"
+        },
+        {
+          "name": null,
+          "type": "const uint8_t*"
+        },
+        {
+          "name": null,
+          "type": "size_t"
+        },
+        {
+          "name": "result",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_conversation_events",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "client",
+          "type": "uint64_t"
+        },
+        {
+          "name": "after",
+          "type": "uint64_t"
+        },
+        {
+          "name": "result",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_copy",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "result",
+          "type": "uint64_t"
+        },
+        {
+          "name": "destination",
+          "type": "uint8_t*"
+        },
+        {
+          "name": "capacity",
+          "type": "size_t"
+        },
+        {
+          "name": "size",
+          "type": "size_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_forget_local",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "options",
+          "type": "const uint8_t*"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_last_error",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "client",
+          "type": "uint64_t"
+        },
+        {
+          "name": "result",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_open",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": null,
+          "type": "const uint8_t*"
+        },
+        {
+          "name": null,
+          "type": "size_t"
+        },
+        {
+          "name": "client",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_account_v2_release",
+      "header": "toast_account_v2.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "handle",
+          "type": "uint64_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_relay_v1_call",
+      "header": "toast_relay_v1.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "relay",
+          "type": "uint64_t"
+        },
+        {
+          "name": "request",
+          "type": "const uint8_t*"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        },
+        {
+          "name": "result",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_relay_v1_cancel",
+      "header": "toast_relay_v1.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "stream",
+          "type": "uint64_t"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_relay_v1_chat",
+      "header": "toast_relay_v1.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "relay",
+          "type": "uint64_t"
+        },
+        {
+          "name": "request",
+          "type": "const uint8_t*"
+        },
+        {
+          "name": "size",
+          "type": "size_t"
+        },
+        {
+          "name": "stream",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_relay_v1_next",
+      "header": "toast_relay_v1.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "stream",
+          "type": "uint64_t"
+        },
+        {
+          "name": "wait_ms",
+          "type": "uint32_t"
+        },
+        {
+          "name": "event",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    },
+    {
+      "name": "toast_relay_v1_open",
+      "header": "toast_relay_v1.h",
+      "returns": "int32_t",
+      "params": [
+        {
+          "name": "account",
+          "type": "uint64_t"
+        },
+        {
+          "name": "relay",
+          "type": "uint64_t*"
+        }
+      ],
+      "since": "0.1.0"
+    }
+  ],
+  "constants": [
+    {
+      "name": "TOAST_ACCOUNT_RESYNC_REQUIRED",
+      "value": 16,
+      "header": "toast_account_v2.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_ACCOUNT_STALE_SESSION",
+      "value": 17,
+      "header": "toast_account_v2.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_END",
+      "value": 19,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_PIECE_BYTES",
+      "value": 2,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_PIECE_MESSAGE",
+      "value": 3,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_PIECE_META",
+      "value": 1,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_PIECE_PROGRESS",
+      "value": 4,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_WAIT",
+      "value": 18,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_OP_WRITE_MESSAGE",
+      "value": 1,
+      "header": "toast_op.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_RELAY_END",
+      "value": 19,
+      "header": "toast_relay_v1.h",
+      "since": "0.1.0"
+    },
+    {
+      "name": "TOAST_RELAY_WAIT",
+      "value": 18,
+      "header": "toast_relay_v1.h",
+      "since": "0.1.0"
+    }
+  ]
+}

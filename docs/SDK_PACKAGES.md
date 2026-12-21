@@ -22,8 +22,16 @@ packages as CI artifacts. Existing Windows SDK artifacts are unchanged.
 The archive is placed under `target/sdk-packages/`. Version format is
 `<crate-version>-dev.<full-git-commit>`; the filename adds platform and native
 architecture. It contains the dynamic library, Windows import library where
-applicable, public headers, account/relay ABI docs, README and a manifest with
-source commit and per-file SHA-256. The tool prints the archive SHA-256. Build
+applicable, public headers, the function schema
+(`schema/function-schema.json`), account/relay ABI docs, README and a manifest
+with source commit and per-file SHA-256.
+
+The function schema lists every exported C function and constant, each with the
+SDK version that introduced it, and the `schemaId` that `toastVersion()` returns.
+It is generated from the public headers with
+`python scripts/function_schema.py generate`; CI runs `check --library` after
+every release build and fails if the schema is stale or the library's exports
+differ from it. The tool prints the archive SHA-256. Build
 on the intended native host; this path does not package cross-compiled targets.
 Use a fresh release build for the exact clean checkout, not a stale target
 directory. The script checks input files, not the provenance of an already

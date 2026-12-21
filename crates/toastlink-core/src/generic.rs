@@ -1669,6 +1669,7 @@ mod session_tests {
                 config,
                 binding: "synthetic".into(),
                 ca_pem: None,
+                max_value: super::operation::MAX_VALUE,
             },
             identity: Identity {
                 account_id: u(1),
@@ -1682,7 +1683,11 @@ mod session_tests {
             generic_discovery: Some((discovery(&scope), Zeroizing::new("synthetic-only".into()))),
             announcement_epoch: 0,
             announcement_candidates: Default::default(),
-            transport: super::operation::SessionTransport::new(issuer, None),
+            transport: super::operation::SessionTransport::new(
+                issuer,
+                None,
+                super::operation::MAX_VALUE,
+            ),
         }
     }
     #[test]

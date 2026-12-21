@@ -20,7 +20,9 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "toastram-connect"
 REGISTRY = "https://git.raznet.online"
 OWNER = "razor5070"
-HEADERS = ("toast_account_v2.h", "toast_relay_v1.h", "toast_op.h", "toastlink.hpp")
+HEADERS = ("toast.h", "toast_account_v2.h", "toast_relay_v1.h", "toast_op.h", "toastlink.hpp")
+# The machine-readable function schema (contract V2, section 9.4).
+SCHEMA = "schema/function-schema.json"
 LIBRARIES = {
     "windows": ("toastlink_ffi.dll", "toastlink_ffi.dll.lib"),
     "linux": ("libtoastlink_ffi.so",),
@@ -58,6 +60,7 @@ def build(root: Path, release: Path, output: Path) -> Path:
     files = {f"include/{name}": root / "include" / name for name in HEADERS}
     files.update({f"lib/{name}": release / name for name in LIBRARIES[system]})
     files["README.md"] = root / "README.md"
+    files[SCHEMA] = root / SCHEMA
     for name in ("ACCOUNT-ABI-v2.md", "RELAY-ABI-v1.md"):
         files[f"docs/{name}"] = root / "docs" / name
     for source in files.values():
@@ -97,7 +100,7 @@ def validate_archive(path: Path) -> dict:
             raise ValueError("unexpected SDK package identity")
         required = {f"include/{name}" for name in HEADERS}
         required.update(f"lib/{name}" for name in LIBRARIES[system])
-        required.update(("README.md", "docs/ACCOUNT-ABI-v2.md", "docs/RELAY-ABI-v1.md"))
+        required.update(("README.md", "docs/ACCOUNT-ABI-v2.md", "docs/RELAY-ABI-v1.md", SCHEMA))
         hashes = manifest["sha256"]
         if set(hashes) != required or sorted(archive.namelist()) != sorted(required | {"manifest.json"}):
             raise ValueError("unexpected archive contents")

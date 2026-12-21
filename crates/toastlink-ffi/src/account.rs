@@ -124,6 +124,10 @@ pub(crate) unsafe fn input<'a>(data: *const u8, len: usize) -> Result<&'a [u8], 
 struct Open {
     origin: String,
     ca_pem: Option<String>,
+    /// Lower the SDK's 128 MiB in-memory cap for one V2 bounded value or
+    /// message (contract section 9.5). Never raises it.
+    #[serde(rename = "maxValueBytes")]
+    max_value_bytes: Option<u64>,
 }
 #[no_mangle]
 pub unsafe extern "C" fn toast_account_v2_open(data: *const u8, len: usize, out: *mut u64) -> i32 {
@@ -136,8 +140,11 @@ pub unsafe extern "C" fn toast_account_v2_open(data: *const u8, len: usize, out:
     boundary(|| {
         let arg: Open =
             serde_json::from_slice(unsafe { input(data, len)? }).map_err(|_| Error::Protocol)?;
-        let client =
+        let mut client =
             AccountClient::discover(&arg.origin, arg.ca_pem.as_deref().map(str::as_bytes))?;
+        if let Some(max) = arg.max_value_bytes {
+            client.limit_values(max)?;
+        }
         unsafe {
             *out = insert(Object::Client(Arc::new(Mutex::new(State {
                 client,

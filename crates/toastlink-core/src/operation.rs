@@ -143,6 +143,8 @@ pub fn to_wire(value: Value) -> Value {
 pub struct SessionTransport {
     base: String,
     ca_pem: Option<Arc<Vec<u8>>>,
+    /// The application's in-memory cap, at most MAX_VALUE (section 9.5).
+    max_value: usize,
     http: Mutex<Option<reqwest::Client>>,
     tls: Mutex<Option<Arc<rustls::ClientConfig>>>,
     capabilities: Mutex<Option<Value>>,
@@ -167,10 +169,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl SessionTransport {
-    pub(super) fn new(base: &str, ca_pem: Option<Arc<Vec<u8>>>) -> Arc<Self> {
+    pub(super) fn new(base: &str, ca_pem: Option<Arc<Vec<u8>>>, max_value: usize) -> Arc<Self> {
         Arc::new(Self {
             base: base.to_owned(),
             ca_pem,
+            max_value: max_value.min(MAX_VALUE),
             http: Mutex::new(None),
             tls: Mutex::new(None),
             capabilities: Mutex::new(None),
@@ -547,6 +550,8 @@ struct Shared {
     cancel: watch::Sender<bool>,
     reading: AtomicBool,
     writing: AtomicBool,
+    /// One bounded value or message, at most (section 9.5).
+    max_value: usize,
 }
 
 impl Shared {
@@ -653,7 +658,7 @@ impl Operation {
     /// accepted in part; a message is accepted whole or not at all.
     pub fn write(&self, data: &[u8], message: bool, wait_ms: u32) -> Result<Wait<usize>, Error> {
         let _turn = Turn::take(&self.shared.writing)?;
-        if message && data.len() > MAX_VALUE {
+        if message && data.len() > self.shared.max_value {
             return Err(Error::Protocol);
         }
         if !message && data.is_empty() {
@@ -873,6 +878,7 @@ impl Session {
             cancel,
             reading: AtomicBool::new(false),
             writing: AtomicBool::new(false),
+            max_value: self.transport.max_value,
         });
         self.transport.register(&shared);
         let task = shared.clone();
@@ -994,7 +1000,8 @@ impl<'a> Receiver<'a> {
                     .checked_add(frame.payload.len() as u64)
                     .ok_or(())?;
                 if self.length.is_some_and(|l| self.received > l)
-                    || (self.declared.output_bounded && self.received > MAX_VALUE as u64)
+                    || (self.declared.output_bounded
+                        && self.received > self.shared.max_value as u64)
                 {
                     return Err(());
                 }
@@ -1006,7 +1013,9 @@ impl<'a> Receiver<'a> {
                 if self.ended || !self.declared.output_messages {
                     return Err(());
                 }
-                if self.message.len() + frame.payload.len() > self.declared.max_message {
+                if self.message.len() + frame.payload.len()
+                    > self.declared.max_message.min(self.shared.max_value)
+                {
                     return Err(());
                 }
                 self.any_message = true;

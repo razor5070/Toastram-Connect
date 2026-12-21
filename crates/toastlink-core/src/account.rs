@@ -242,6 +242,8 @@ pub struct AccountClient {
     binding: String,
     /// The operator's CA, kept for the V2 WebSocket binding's TLS.
     ca_pem: Option<std::sync::Arc<Vec<u8>>>,
+    /// In-memory cap for one V2 bounded value or message (section 9.5).
+    max_value: usize,
 }
 impl AccountClient {
     /// Optional CA comes from the operator, independently of discovery.
@@ -269,7 +271,20 @@ impl AccountClient {
             config,
             binding,
             ca_pem: ca_pem.map(|pem| std::sync::Arc::new(pem.to_vec())),
+            max_value: operation::MAX_VALUE,
         })
+    }
+    /// Lower the in-memory cap for one V2 bounded value or message
+    /// (contract section 9.5). It can only be lowered: 1 up to the SDK's
+    /// own 128 MiB. Applies to sessions started after this call.
+    pub fn limit_values(&mut self, max: u64) -> Result<(), Error> {
+        match usize::try_from(max) {
+            Ok(max) if (1..=operation::MAX_VALUE).contains(&max) => {
+                self.max_value = max;
+                Ok(())
+            }
+            _ => Err(Error::Protocol),
+        }
     }
     pub fn issuer(&self) -> &str {
         &self.config.issuer
@@ -565,7 +580,11 @@ impl AccountClient {
             generic_discovery: None,
             announcement_epoch: 0,
             announcement_candidates: std::collections::BTreeMap::new(),
-            transport: operation::SessionTransport::new(self.issuer(), self.ca_pem.clone()),
+            transport: operation::SessionTransport::new(
+                self.issuer(),
+                self.ca_pem.clone(),
+                self.max_value,
+            ),
         }
     }
 }

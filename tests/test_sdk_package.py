@@ -23,6 +23,7 @@ class PackageTests(unittest.TestCase):
         self.out = self.root / "target/packages"
         self.write("crates/toastlink-ffi/Cargo.toml", '[package]\nversion = "0.1.0"')
         self.write("README.md", "SDK")
+        self.write(pkg.SCHEMA, "{}")
         for name in pkg.HEADERS:
             self.write("include/" + name, "header")
         for name in ("ACCOUNT-ABI-v2.md", "RELAY-ABI-v1.md"):
@@ -47,7 +48,7 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["source_commit"], "a" * 40)
         self.assertEqual(result["architecture"], "x86_64")
         self.assertEqual(result["platform"], "windows")
-        self.assertEqual(len(result["sha256"]), 9)
+        self.assertEqual(len(result["sha256"]), 11)
         with zipfile.ZipFile(archive) as z:
             self.assertIsNone(z.testzip())
 

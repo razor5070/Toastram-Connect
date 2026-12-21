@@ -1908,6 +1908,8 @@ dependencies = [
  "base64 0.22.1",
  "serde",
  "serde_json",
+ "serde_json_canonicalizer",
+ "sha2",
  "toastlink-core",
  "uuid",
 ]

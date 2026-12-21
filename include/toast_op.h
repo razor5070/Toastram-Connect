@@ -14,7 +14,8 @@
  * it out with toastCopy (capacity 0 asks for the size), then release it.
  * Release every handle exactly once with toastRelease. Releasing an open
  * operation cancels it. Account handles come from toast_account_v2_open and
- * share the same table; toastCopy and toastRelease work on all of them.
+ * share the same table; toastCopy and toastRelease (toast.h) work on all
+ * of them.
  *
  * Thread safety: every function is thread-safe. One reader and one writer
  * per operation at a time (a second concurrent one gets 3); toastOpCancel
@@ -35,8 +36,7 @@
 #ifndef TOAST_OP_H
 #define TOAST_OP_H
 
-#include <stddef.h>
-#include <stdint.h>
+#include "toast.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -99,13 +99,6 @@ int32_t toastOpStatus(uint64_t op, uint32_t waitMs, uint64_t *status);
 
 /* Cancel, from any thread, at any time. Repeating it is harmless. */
 int32_t toastOpCancel(uint64_t op);
-
-/* Copy a result handle's bytes; capacity 0 asks for the size. */
-int32_t toastCopy(uint64_t result, uint8_t *destination, size_t capacity,
-                  size_t *size);
-
-/* Release any handle, exactly once. */
-int32_t toastRelease(uint64_t handle);
 
 #ifdef __cplusplus
 }
