@@ -49,6 +49,14 @@ Every call takes an object with an op field. The operations and other fields are
 | persona_report_step | persona_id, goal_id, step_id, expected_revision, operation_id | `{"outcome":"completed"\|"unchanged","goal":{...}}` or `{"outcome":"refused","reason":"...","goal":{...}\|null}` (write) |
 | persona_switch_look | persona_id, exactly one of look_id or local_time | `{"outcome":"switched"\|"unchanged","appearance":{...}}` or `{"outcome":"refused","reason":"..."}` (write) |
 
+`list_personas` entries carry `promotional` (the typed `Persona` record keeps
+it) only for a promotional copy from the server's operator:
+`{"locked": true, "expires_at": "<UTC ISO 8601>"}`; it is absent otherwise and
+on older servers. Such a copy is locked: hide its text, offer no editing,
+export or sharing, and still send its base as usual (ToastRAM
+`docs/PERSONA_STUDIO_V4_API.md`, section 25). The card, context v2 and offline
+data carry the same tag, passed through unchanged.
+
 `persona_studio` and `persona_context` need the `persona` scope and a server
 with Persona Studio enabled (ToastRAM `docs/PERSONA_STUDIO.md`); otherwise they
 return 12 (not found) and the host keeps using `{[persona]}` in `prepare`.

@@ -1152,6 +1152,17 @@ pub struct Persona {
     pub photo_sha256: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active: Option<bool>,
+    /// A promotional copy from the server's operator (Persona Studio device
+    /// API section 25): locked, and leaving the account at `expires_at`.
+    /// Absent or null for every other persona and on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotional: Option<Promotional>,
+}
+#[derive(serde::Serialize, Deserialize, Debug, PartialEq, Eq)]
+pub struct Promotional {
+    pub locked: bool,
+    /// UTC, ISO 8601, as the server sends it.
+    pub expires_at: String,
 }
 #[derive(serde::Serialize, Deserialize)]
 pub struct Memory {
@@ -4270,6 +4281,33 @@ mod account_tests {
             json!({"id":uuid::Uuid::new_v4(),"profile":"","name":"","revision":1,"state":"blank"});
         let p: Persona = serde_json::from_value(value).unwrap();
         assert!(p.name.is_empty() && p.profile.is_empty() && p.active.is_none());
+        assert!(p.promotional.is_none());
+        assert!(serde_json::to_value(&p)
+            .unwrap()
+            .get("promotional")
+            .is_none());
+    }
+
+    #[test]
+    fn promotional_persona_keeps_its_tag() {
+        let tag = json!({"locked": true, "expires_at": "2027-01-05T18:00:00Z"});
+        let value = json!({"id": uuid::Uuid::new_v4(), "profile": "x", "name": "Wren", "revision": 3,
+                           "state": "initialized", "promotional": tag});
+        let p: Persona = serde_json::from_value(value).unwrap();
+        assert_eq!(
+            p.promotional,
+            Some(Promotional {
+                locked: true,
+                expires_at: "2027-01-05T18:00:00Z".into()
+            })
+        );
+        assert_eq!(serde_json::to_value(&p).unwrap()["promotional"], tag);
+        let plain = json!({"id": uuid::Uuid::new_v4(), "profile": "", "name": "", "revision": 1,
+                           "state": "blank", "promotional": null});
+        assert!(serde_json::from_value::<Persona>(plain)
+            .unwrap()
+            .promotional
+            .is_none());
     }
 }
 
