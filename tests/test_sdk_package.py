@@ -26,7 +26,7 @@ class PackageTests(unittest.TestCase):
         self.write(pkg.SCHEMA, "{}")
         for name in pkg.HEADERS:
             self.write("include/" + name, "header")
-        for name in ("ACCOUNT-ABI-v2.md", "RELAY-ABI-v1.md"):
+        for name in pkg.DOCS:
             self.write("docs/" + name, "docs")
         for name in pkg.LIBRARIES["windows"]:
             self.write("target/release/" + name, "test fixture, not native binary")
@@ -42,13 +42,21 @@ class PackageTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(body, encoding="utf-8")
 
+    def test_packaged_sources_exist_in_this_checkout(self):
+        # The fixture above writes fake files; this catches a renamed or
+        # missing real doc, header or schema before a package build does.
+        for path in ([pkg.ROOT / "README.md", pkg.ROOT / pkg.SCHEMA]
+                     + [pkg.ROOT / "include" / name for name in pkg.HEADERS]
+                     + [pkg.ROOT / "docs" / name for name in pkg.DOCS]):
+            self.assertTrue(path.is_file() and path.stat().st_size > 0, str(path))
+
     def test_complete_archive(self):
         archive = pkg.build(self.root, self.release, self.out)
         result = pkg.validate_archive(archive)
         self.assertEqual(result["source_commit"], "a" * 40)
         self.assertEqual(result["architecture"], "x86_64")
         self.assertEqual(result["platform"], "windows")
-        self.assertEqual(len(result["sha256"]), 12)
+        self.assertEqual(len(result["sha256"]), 13)
         with zipfile.ZipFile(archive) as z:
             self.assertIsNone(z.testzip())
 

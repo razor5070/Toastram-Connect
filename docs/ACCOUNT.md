@@ -30,7 +30,7 @@ trust uses the native system roots and verifies the HTTPS host name.
 Redirects and transparent HTTP retries are disabled. Use a configurable
 default of `https://accounts.raznet.online`. Only account v1 endpoint paths
 on the discovered issuer are accepted. `maxValueBytes` lowers the SDK's
-128 MiB cap for one bounded operation value (contract V2, section 9.5).
+128 MiB cap for one bounded operation value ([operations](OPERATIONS.md#10-limits-timeouts-and-memory)).
 
 ## Calls
 
@@ -43,8 +43,8 @@ Every `toastAccountCall` takes an object with an `op` field:
 | pollAuthorization, restoreSession, getIdentity | | accountId, username, deviceId, scope |
 | signOut | | null after remote revocation and local cleanup |
 | forgetLocal | | null after local cleanup only |
-| capabilities | | the server's transport support and limits (contract V2, section 3.1) |
-| services | | the services, operations and schemas this device may use (section 3.2) |
+| capabilities | | the server's transport support and limits ([operations](OPERATIONS.md#2-finding-services)) |
+| services | | the services, operations and schemas this device may use ([operations](OPERATIONS.md#2-finding-services)) |
 | listPersonas, activePersona | | array, or the active persona or null |
 | getPersona, activatePersona | personaId | persona |
 | personaVisuals | personaId | unified V2 visual metadata (or empty assets) |
@@ -109,7 +109,7 @@ refuses the request (3). `personaOffline` sends `ifCacheKey` as
 `If-None-Match`; an unchanged persona returns `unchanged: true`.
 
 Persona and proposal change hints arrive on the `persona` service's
-`subscribe` channel (contract V2, section 5.7; open it with `toastOpBegin`):
+`subscribe` channel (an event feed: [operations](OPERATIONS.md#8-channels-and-events)):
 messages `{"type":"personaChanged"|"proposalsChanged","persona_id":...,"revision":...}`.
 Operation messages are the service's own data and keep the server's
 spelling. Hints prove nothing: re-read. A memory save at the account's
@@ -274,10 +274,9 @@ not gain generic content or checkpoint permission automatically.
 
 ## Plugin services
 
-Optional ToastRAM server plugins (Dreaming is the first) are contract V2
+Optional ToastRAM server plugins (Dreaming is the first) are ordinary
 services: discover them with the `services` op and run their operations with
-`toastOpBegin` (`include/toast_op.h`, ToastRAM
-`docs/SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md`). The SDK contains no
+`toastOpBegin` (see [operations](OPERATIONS.md)). The SDK contains no
 plugin-specific operations or types. Plugin scopes are namespaced
 `<service>.<name>` (two lowercase identifiers, not a core namespace); the SDK
 accepts them in `authorizeScoped` and the server enforces their

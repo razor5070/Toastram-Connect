@@ -1,6 +1,6 @@
 /* ToastRAM Connect: contract V2 operations.
  *
- * ToastRAM docs/SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md, section 9.2. One
+ * Guide: docs/OPERATIONS.md in the SDK package. One
  * operation of any server service: bounded or streamed input and output,
  * bytes or messages, over a POST or a WebSocket (the SDK picks the binding
  * from the server's discovery answer).
@@ -27,7 +27,7 @@
  * camelCase. Operations read discovery themselves; these are for showing
  * what exists.
  *
- * Values are append-only (section 9.7). Expect ones you do not know: an
+ * Values are append-only. Expect ones you do not know: an
  * unknown return code is a general failure, an unknown piece kind is a
  * piece to release and skip, an unknown status string is a general error.
  */

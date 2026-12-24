@@ -1,12 +1,12 @@
 /* ToastRAM Connect: functions shared by every area of the SDK, and the one
  * list of return codes.
  *
- * ToastRAM docs/SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md, sections 9.2 and 9.4.
+ * Guide: README.md and docs/OPERATIONS.md in the SDK package.
  * Every handle (account, relay, operation, result) lives in one table:
  * copy any result handle out with toastCopy and release every handle,
  * exactly once, with toastRelease.
  *
- * JSON passed to or returned by the SDK uses camelCase keys (section 9.3).
+ * JSON passed to or returned by the SDK uses camelCase keys.
  * Data that belongs to someone else passes through untouched: "args",
  * "options", "result", "extensions", "schemas", "evidence", "messages",
  * conversation "payload", "content" and "call", relay chat requests and
@@ -23,7 +23,7 @@ extern "C" {
 #endif
 
 /* Return codes for every function in every area. Values are append-only
- * and never reused (section 9.7); 1 is unused. Treat a code you do not know
+ * and never reused; 1 is unused. Treat a code you do not know
  * as a general failure. */
 #define TOAST_OK 0
 #define TOAST_ORIGIN 2              /* untrusted or invalid origin or CA     */

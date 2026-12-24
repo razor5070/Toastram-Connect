@@ -16,14 +16,14 @@ One C library, `toastram_connect` (`toastram_connect.dll`,
 | `include/toast.h` | `toastVersion`, `toastCopy`, `toastRelease` and every return code | this page |
 | `include/toast_account.h` | `toastAccountOpen`, `toastAccountCall`, `toastAccountForgetLocal`, `toastConversationEvents`, `toastLastError` | [the account area](docs/ACCOUNT.md) |
 | `include/toast_relay.h` | `toastRelayOpen`, `toastRelayCall`, `toastRelayChat`, `toastRelayNext`, `toastRelayCancel` | [the relay area](docs/RELAY.md) |
-| `include/toast_op.h` | `toastOpBegin`, `toastOpWrite`, `toastOpFinishInput`, `toastOpRead`, `toastOpStatus`, `toastOpCancel` | the header, and ToastRAM `docs/SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md` |
+| `include/toast_op.h` | `toastOpBegin`, `toastOpWrite`, `toastOpFinishInput`, `toastOpRead`, `toastOpStatus`, `toastOpCancel` | [operations](docs/OPERATIONS.md) |
 | `include/toastram.h` | includes all of the above | |
 | `include/toastram.hpp` | C++ owning wrappers: `toast::account`, `toast::relay`, `toast::op` | |
 
 Rules that hold everywhere:
 
 - **Names:** functions are camelCase with the `toast` prefix, types
-  PascalCase, constants `TOAST_` upper case (ToastRAM contract V2, section 9.1).
+  PascalCase, constants `TOAST_` upper case.
 - **JSON:** every key you send or receive is camelCase; the SDK translates
   to the server's wire spelling. Data that belongs to someone else passes
   through untouched (see [the account area](docs/ACCOUNT.md#json-spelling)).
