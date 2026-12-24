@@ -2,6 +2,7 @@ import importlib.util
 import io
 from pathlib import Path
 import tempfile
+import json
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -59,6 +60,17 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(len(result["sha256"]), 13)
         with zipfile.ZipFile(archive) as z:
             self.assertIsNone(z.testzip())
+
+    def test_docs_archive_has_no_library(self):
+        archive = pkg.docs(self.root, self.out)
+        self.assertEqual(archive.name, "toastram-connect-docs-0.1.0-dev." + "a" * 40 + ".zip")
+        with zipfile.ZipFile(archive) as z:
+            names = set(z.namelist())
+            manifest = json.loads(z.read("manifest.json"))
+        self.assertEqual(names, set(manifest["sha256"]) | {"manifest.json"})
+        self.assertIn("docs/OPERATIONS.md", names)
+        self.assertFalse(any(n.startswith("lib/") for n in names))
+        self.assertEqual(len(manifest["sha256"]), 11)
 
     def test_missing_library_is_rejected(self):
         (self.release / "toastram_connect.dll").unlink()

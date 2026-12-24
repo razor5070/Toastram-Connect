@@ -26,6 +26,11 @@ applicable, public headers, the function schema
 (`schema/function-schema.json`), account/relay ABI docs, README and a manifest
 with source commit and per-file SHA-256.
 
+For developers who should read before they build, `python scripts/package_sdk.py docs`
+writes `toastram-connect-docs-<version>.zip` next to it: the README, the account, relay and
+operations guides, the headers and the function schema, with a manifest of SHA-256s, and
+no library. It is the same on every platform.
+
 The function schema lists every exported C function and constant, each with the
 SDK version that introduced it, and the `schemaId` that `toastVersion()` returns.
 It is generated from the public headers with
