@@ -10,9 +10,9 @@ prepared staging-only runner and provisioning handoff.
 
 ## Implemented interface and scope
 
-Stable account C ABI v2 symbols/signatures/result handles are retained. Use
-`toast_account_v2_call` with
-`{"op":"conversation","action":"generic_capabilities","args":{}}` first.
+Use `toastAccountCall` (the account area, [ACCOUNT.md](ACCOUNT.md)) with
+`{"op":"conversation","action":"genericCapabilities","args":{}}` first. Actions
+and `args` keys are camelCase; `payload` values pass untouched.
 No optional operation is admitted until discovery succeeds for the current
 credential. Capabilities are tied to the access token. Verified refresh preserves
 and rebinds discovery only for the same issuer, trust, account, device and complete
@@ -26,11 +26,11 @@ Added exact actions (paths/methods/fields are pinned in the server contract):
 
 | Group | Actions |
 |---|---|
-| Discovery | generic_capabilities |
-| Messages | payload_append, payload_complete, payload_messages, payload_active_path |
-| Application records | record_create, record_get, record_list, record_delete |
-| Context checkpoints | checkpoint_create, checkpoint_get, checkpoint_list, checkpoint_expand, checkpoint_resolve, checkpoint_receipt, checkpoint_delete |
-| Recovery/sync | generic_receipt, generic_sync_state, generic_changes |
+| Discovery | genericCapabilities |
+| Messages | payloadAppend, payloadComplete, payloadMessages, payloadActivePath |
+| Application records | recordCreate, recordGet, recordList, recordDelete |
+| Context checkpoints | checkpointCreate, checkpointGet, checkpointList, checkpointExpand, checkpointResolve, checkpointReceipt, checkpointDelete |
+| Recovery/sync | genericReceipt, genericSyncState, genericChanges |
 
 Use only trusted-origin allowlisted endpoints. No arbitrary URL, caller-selected
 owner or plugin bearer strings. Generic mutations also require the advertised
@@ -70,11 +70,11 @@ exponent notation and published server vectors. Payload canonical ceiling is
 by discovery limits. Full request/response ceiling is 9 MiB. No attachment
 storage, rich drafts, generic offline import or plugin host ABI is implied.
 
-`coverage_commitment` implements the specified domain-separated binary encoding
+`coverageCommitment` implements the specified domain-separated binary encoding
 of account/persona/conversation and ordered immutable coverage versions. It
 rejects nil IDs, duplicate message IDs, invalid versions/order and >4096 entries;
 only the server can establish actual current ancestry and authorized ownership.
-`payload_commitment` uses a caller-supplied fresh 32-byte CSPRNG salt and JCS.
+`payloadCommitment` uses a caller-supplied fresh 32-byte CSPRNG salt and JCS.
 Retain the exact salt/request for retries; never use the test salt in production.
 The SDK does not own summary inference or generate operation IDs for the host.
 
@@ -89,7 +89,7 @@ No checkpoint helper proves summary truth or database durability.
 ## Uncertain writes and synchronization
 
 Keep the exact request and operation UUID until reconciliation. Transport failure
-means uncertain, not uncommitted. `generic_receipt` returns content-free historical
+means uncertain, not uncommitted. `genericReceipt` returns content-free historical
 status or null; null can still race an in-flight write. Active receipts are
 structurally and identity validated. Deleted/invalidated create status must carry
 null receipt and must never restore content. Idempotent deletion replay and
@@ -97,14 +97,14 @@ historical deletion status retain the original response. Current authorization
 and original actor checks are enforced by the server, including after purge.
 
 The SDK exposes separate generic sync operations; the host owns local cache and
-atomic applied-cursor writes. Capture H via generic_sync_state, enumerate live
-keyset lists bounded by through=H, then catch up generic_changes strictly after H.
-Filtered empty pages can advance next_after; it is last scanned, not necessarily
+atomic applied-cursor writes. Capture H via genericSyncState, enumerate live
+keyset lists bounded by through=H, then catch up genericChanges strictly after H.
+Filtered empty pages can advance nextAfter; it is last scanned, not necessarily
 last returned. Never apply it before applying all delivered invalidations.
 Conversation sync has an independent cursor. Scope/session changes invalidate
 associated derived caches. No SSE background thread or automatic bootstrap.
 
-ABI 16 / Error::ResyncRequired is HTTP 409 error=resync_required, only for new
+TOAST_RESYNC_REQUIRED (16) is HTTP 409 error=resync_required, only for new
 generic transport. It requires the bounded bootstrap above. Conflict remains
 10 and quota remains 15. HTTP malformed error bodies keep rejection behavior;
 no new symbols or changes to existing numeric values.
@@ -117,8 +117,8 @@ Commands:
 cargo test --workspace --locked
 cargo build --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
-python tests/generic_tls.py target/debug/toastlink_ffi.dll
-python tests/account_tls.py target/debug/toastlink_ffi.dll
+python tests/generic_tls.py target/debug/toastram_connect.dll
+python tests/account_tls.py target/debug/toastram_connect.dll
 ```
 
 The new Rust fixtures test strict shapes/scopes/bounds, absent discovery, stale
@@ -139,7 +139,7 @@ privileged-operator unreadability claim. Client-held custody remains V2 work.
 
 ### Checkpoint receipt permission alignment
 
-Checkpoint receipt recovery (`checkpoint_receipt`, HTTP GET) requires
+Checkpoint receipt recovery (`checkpointReceipt`, HTTP GET) requires
 `conversation.checkpoint.write`, matching server baseline `512a971`. Read-only
 checkpoint access does not confer operation receipt recovery. Existing scope
 dependencies, actor binding and no-automatic-replay behavior remain unchanged.

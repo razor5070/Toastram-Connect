@@ -1,7 +1,7 @@
 # HD artwork SDK compatibility
 
 Development implementation, 2026-12-05. Same account/device authentication and
-read-only visuals/visual_asset operations. No new ABI symbols or uploads.
+read-only personaVisuals/visualAsset ops. No new ABI symbols or uploads.
 
 Two allowed layouts: SD cells 144x180, 2448x1440 atlas, 8 MiB PNG; HD cells
 576x720, 9792x5760 atlas, 64 MiB PNG. Portrait remains 2 MiB. Validate the full
@@ -36,7 +36,7 @@ animation availability. No feature-level promise guarantees allocation success.
 
 Tests: cargo test --workspace --locked; cargo clippy --workspace --all-targets
 --locked -- -D warnings; cargo fmt --all -- --check; cargo build --workspace
---release --locked; python tests/account_tls.py target/debug/toastlink_ffi.dll.
+--release --locked; python tests/account_tls.py target/debug/toastram_connect.dll.
 The synthetic HTTPS suite exercises the full 64 MiB transfer, limit gating,
 metadata provenance and SD compatibility. No live user records are accessed.
 Actual server/proxy package import, visible artwork acceptance and deployment

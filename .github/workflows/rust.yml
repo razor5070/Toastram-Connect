@@ -29,9 +29,9 @@ jobs:
         shell: bash
         run: |
           case "${{ runner.os }}" in
-            Windows) lib=target/release/toastlink_ffi.dll ;;
-            macOS) lib=target/release/libtoastlink_ffi.dylib ;;
-            *) lib=target/release/libtoastlink_ffi.so ;;
+            Windows) lib=target/release/toastram_connect.dll ;;
+            macOS) lib=target/release/libtoastram_connect.dylib ;;
+            *) lib=target/release/libtoastram_connect.so ;;
           esac
           python scripts/function_schema.py check --library "$lib"
       - name: Verify formatting
@@ -45,25 +45,26 @@ jobs:
         if: matrix.os == 'windows-latest'
         run: |
           python -m pip install cryptography
-          python tests/account_tls.py target/release/toastlink_ffi.dll
-          python tests/generic_tls.py target/release/toastlink_ffi.dll
-          python tests/relay_tls.py target/release/toastlink_ffi.dll
+          python tests/account_tls.py target/release/toastram_connect.dll
+          python tests/generic_tls.py target/release/toastram_connect.dll
+          python tests/relay_tls.py target/release/toastram_connect.dll
 
       - name: Retain tested Windows account SDK
         if: matrix.os == 'windows-latest'
         uses: actions/upload-artifact@v4
         with:
-          name: toastlink-windows-sdk-${{ github.sha }}
+          name: toastram-connect-windows-sdk-${{ github.sha }}
           if-no-files-found: error
           retention-days: 14
           path: |
-            target/release/toastlink_ffi.dll
-            target/release/toastlink_ffi.dll.lib
+            target/release/toastram_connect.dll
+            target/release/toastram_connect.dll.lib
             include/toast.h
-            include/toast_account_v2.h
-            include/toast_relay_v1.h
+            include/toast_account.h
+            include/toast_relay.h
             include/toast_op.h
-            include/toastlink.hpp
+            include/toastram.h
+            include/toastram.hpp
             schema/function-schema.json
 
       - name: Assemble versioned native SDK package

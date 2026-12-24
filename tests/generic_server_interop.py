@@ -11,6 +11,10 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+# ToastRAM loads this file from the pinned SDK checkout by path.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from public_json import public  # noqa: E402
+
 FEATURES = {"generic_messages", "context_checkpoints", "generic_changes", "generic_write_receipts"}
 READ = ["profile", "persona", "conversation.read", "payload.read", "conversation.checkpoint.read"]
 WRITE = READ + ["conversation.write", "payload.write", "conversation.checkpoint.write"]
@@ -46,8 +50,8 @@ def load_fixture(path):
 class SDK:
     def __init__(self, path):
         self.dll = c.CDLL(str(pathlib.Path(path).resolve()))
-        self.open, self.call, self.copy, self.release = [getattr(self.dll, "toast_account_v2_" + name)
-            for name in ("open", "call", "copy", "release")]
+        self.open, self.call, self.copy, self.release = (
+            self.dll.toastAccountOpen, self.dll.toastAccountCall, self.dll.toastCopy, self.dll.toastRelease)
         self.open.argtypes = [c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)]
         self.call.argtypes = [c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)]
         self.copy.argtypes = [c.c_uint64, c.c_void_p, c.c_size_t, c.POINTER(c.c_size_t)]
@@ -55,7 +59,7 @@ class SDK:
 
     def last_error(self, client):
         """Detail of this thread's last failed call on ``client`` (or None)."""
-        fn = self.dll.toast_account_v2_last_error
+        fn = self.dll.toastLastError
         fn.argtypes = [c.c_uint64, c.POINTER(c.c_uint64)]
         handle = c.c_uint64()
         assert fn(client, c.byref(handle)) == 0
@@ -96,20 +100,20 @@ class SDK:
         return self.invoke(self.call, [client], {"op": "conversation", "action": action, "args": args or {}}, expected)
 
     def enroll(self, fixture, scopes, clients, *, approve=None):
-        client = self.invoke(self.open, [], {"origin": fixture["origin"], "ca_pem": fixture["ca_pem"]}, decode=False)
+        client = self.invoke(self.open, [], {"origin": fixture["origin"], "caPem": fixture["ca_pem"]}, decode=False)
         clients.append(client)
         role = "writer" if set(scopes) == set(WRITE) else "reader"
         name = "SDK disposable interop " + fixture["disposable_run_id"] + " " + role
-        grant = self.account(client, "authorize_scoped", device_name=name, scopes=scopes)
+        grant = self.account(client, "authorizeScoped", deviceName=name, scopes=scopes)
         if approve is None:
-            print("Approve only this disposable test device:", grant["verification_url"], flush=True)
+            print("Approve only this disposable test device:", grant["verificationUrl"], flush=True)
         else:
             # Fixture owner verifies the exact fresh grant name and scopes.
             approve(grant, name, tuple(scopes))
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
             time.sleep(max(5, grant.get("interval", 5)))
-            raw = json.dumps({"op": "poll"}).encode()
+            raw = json.dumps({"op": "pollAuthorization"}).encode()
             result = c.c_uint64()
             code = self.call(client, raw, len(raw), c.byref(result))
             if code in (5, 6):
@@ -117,8 +121,8 @@ class SDK:
             if code != 0:
                 raise RuntimeError(f"Disposable enrollment failed: {code}")
             self.release(result)
-            identity = self.account(client, "identity")
-            if identity["account_id"] != fixture["account_id"] or set(identity["scope"].split()) != set(scopes):
+            identity = self.account(client, "getIdentity")
+            if identity["accountId"] != fixture["account_id"] or set(identity["scope"].split()) != set(scopes):
                 raise ValueError("Disposable account or exact grants do not match")
             return client
         raise TimeoutError("Disposable device approval expired")
@@ -147,28 +151,29 @@ def run(fixture_path, dll, *, approve=None):
         writer = sdk.enroll(fixture, WRITE, clients, approve=approve)
         reader = sdk.enroll(fixture, READ, clients, approve=approve)
         for client in clients:
-            caps = sdk.op(client, "generic_capabilities")
+            caps = sdk.op(client, "genericCapabilities")
             assert set(caps["features"]) == FEATURES  # application records must not be advertised
-        baseline = sdk.op(writer, "generic_sync_state")["cursor"]
-        appended = sdk.op(writer, "payload_append", fixture["append_request"])
-        page = sdk.op(reader, "payload_messages", {"conversation_id": fixture["conversation_id"], "limit": 4})
-        assert any(item["message_id"] == appended["message_id"] for item in page)
-        checkpoint = fixture["checkpoint_request"]
-        created = sdk.op(writer, "checkpoint_create", checkpoint)
-        query = {"conversation_id": fixture["conversation_id"], "operation_id": checkpoint["operation_id"]}
-        visible = sdk.op(reader, "checkpoint_get", {"conversation_id": fixture["conversation_id"], "checkpoint_id": checkpoint["checkpoint_id"]})
+        # The fixture is the server's (wire spelling); the SDK takes camelCase.
+        baseline = sdk.op(writer, "genericSyncState")["cursor"]
+        appended = sdk.op(writer, "payloadAppend", public(fixture["append_request"]))
+        page = sdk.op(reader, "payloadMessages", {"conversationId": fixture["conversation_id"], "limit": 4})
+        assert any(item["messageId"] == appended["messageId"] for item in page)
+        checkpoint = public(fixture["checkpoint_request"])
+        created = sdk.op(writer, "checkpointCreate", checkpoint)
+        query = {"conversationId": fixture["conversation_id"], "operationId": checkpoint["operationId"]}
+        visible = sdk.op(reader, "checkpointGet", {"conversationId": fixture["conversation_id"], "checkpointId": checkpoint["checkpointId"]})
         assert visible["payload"] == checkpoint["payload"]  # read permission remains useful
-        sdk.op(reader, "checkpoint_receipt", query, expected=7)
-        assert sdk.op(writer, "checkpoint_receipt", query) == created
-        recovered = sdk.op(writer, "generic_receipt", {"operation_id": checkpoint["operation_id"]})
+        sdk.op(reader, "checkpointReceipt", query, expected=7)
+        assert sdk.op(writer, "checkpointReceipt", query) == created
+        recovered = sdk.op(writer, "genericReceipt", {"operationId": checkpoint["operationId"]})
         assert recovered["receipt"] == created and recovered["status"] == "committed"
-        changes = sdk.op(writer, "generic_changes", {"after": baseline, "limit": 100})
-        assert changes["next_after"] > baseline
+        changes = sdk.op(writer, "genericChanges", {"after": baseline, "limit": 100})
+        assert changes["nextAfter"] > baseline
         print("PASS: disposable SDK/server candidate roundtrip; not production activation or crash-durability qualification")
     finally:
         cleanup_errors = []
         for client in clients:
-            for action in ("disconnect", "forget_local"):
+            for action in ("signOut", "forgetLocal"):
                 try:
                     sdk.account(client, action)
                 except Exception:

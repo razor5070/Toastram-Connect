@@ -1,6 +1,6 @@
-# Announcement ABI v1 (development)
+# Announcements
 
-Additive to the existing account ABI v2. No new DLL symbol or dependency.
+Part of [the account area](ACCOUNT.md). No extra function or dependency.
 The profile scope is sufficient. Fixed HTTPS paths, no redirects, no arbitrary
 URLs, no new credentials, no model context or memory integration.
 
@@ -11,17 +11,17 @@ No autonomous SDK thread is started. Calls remain blocking on that worker.
 Poll/ACK release the account session lock during HTTPS I/O. Announcements never refresh or invalidate shared credentials. An expired or rejected token suspends optional delivery; normal account operations own credential rotation. Discard results after host session
 change; the SDK also rejects replaced access tokens and superseded poll results.
 
-Operations via toast_account_v2_call:
+Ops through `toastAccountCall` (results camelCase):
 
-- {"op":"announcement_poll"} -> {"available":[UUID...],"pending_ack":[UUID...]}
-- {"op":"announcement_claim","id":"UUID"} -> null for duplicate or
-  {"id":UUID,"body":text,"starts_at":RFC3339,"expires_at":RFC3339,"valid_for_ms":N}
-- {"op":"announcement_ack","id":"UUID"} -> {"acknowledged":true}
+- {"op":"announcementPoll"} -> {"available":[UUID...],"pendingAck":[UUID...]}
+- {"op":"announcementClaim","id":"UUID"} -> null for duplicate or
+  {"id":UUID,"body":text,"startsAt":RFC3339,"expiresAt":RFC3339,"validForMs":N}
+- {"op":"announcementAck","id":"UUID"} -> {"acknowledged":true}
 
-Process pending_ack IDs on every poll; retry only when offered again. Claim
+Process pendingAck IDs on every poll; retry only when offered again. Claim
 available IDs immediately before publishing a separate plain-text UI notice.
 Check the same host session and monotonic time since the claim began against
-valid_for_ms before presenting; never enqueue for display after expiry. If a
+validForMs before presenting; never enqueue for display after expiry. If a
 claim expires, poll again. ACK after successful UI acceptance, not after fetch.
 A 409 ACK means the offer is no longer accepted; do not retry it outside a
 fresh active offer. Malformed responses and storage errors fail closed.
@@ -47,4 +47,3 @@ recall bytes already received; offers are locally capped to 30 seconds and the
 SDK subtracts request latency from validity. Native UI and real HTTPS testing
 are still required.
 
-Run cargo test --workspace --locked and cargo build -p toastlink-ffi --locked.

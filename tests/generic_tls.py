@@ -18,10 +18,11 @@ import time
 import uuid
 from urllib.parse import urlsplit, parse_qs
 from tls_identity import identity, pem, serialization
+from public_json import public
 
 dll = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
 u64, size = c.c_uint64, c.c_size_t
-open_client, call, copy_result, release = [getattr(dll, "toast_account_v2_" + n) for n in ("open", "call", "copy", "release")]
+open_client, call, copy_result, release = dll.toastAccountOpen, dll.toastAccountCall, dll.toastCopy, dll.toastRelease
 open_client.argtypes = [c.c_char_p, size, c.POINTER(u64)]
 call.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
 copy_result.argtypes = [u64, c.c_void_p, size, c.POINTER(size)]
@@ -229,63 +230,63 @@ with tempfile.TemporaryDirectory() as tmp:
     clients = []
     try:
         for _ in range(2):
-            client = invoke(open_client, [], {"origin": origin, "ca_pem": ca[1].public_bytes(pem).decode()})
+            client = invoke(open_client, [], {"origin": origin, "caPem": ca[1].public_bytes(pem).decode()})
             clients.append(client)
-            account(client, "authorize_scoped", device_name="generic fixture", scopes=SCOPES)
+            account(client, "authorizeScoped", deviceName="generic fixture", scopes=SCOPES)
             time.sleep(5.1)
-            account(client, "poll")
-            op(client, "generic_sync_state", expected=3)  # discovery is explicit
-            assert op(client, "generic_capabilities") == CAPS
+            account(client, "pollAuthorization")
+            op(client, "genericSyncState", expected=3)  # discovery is explicit
+            assert op(client, "genericCapabilities") == public(CAPS)
         first, second = clients
-        request = {"operation_id": uid(6), "record_id": uid(8), "persona_id": uid(3), "conversation_id": None, "record_type": "example.plugin", "record_version": 1, "payload": PAYLOAD}
+        request = {"operationId": uid(6), "recordId": uid(8), "personaId": uid(3), "conversationId": None, "recordType": "example.plugin", "recordVersion": 1, "payload": PAYLOAD}
         state["drop_next"] = True
-        op(first, "record_create", request, expected=4)
+        op(first, "recordCreate", request, expected=4)
         assert state["writes"] == 1  # never automatically replay uncertain writes
-        status = op(first, "generic_receipt", {"operation_id": uid(6)})
-        assert status["status"] == "committed" and status["resource_state"] == "active"
-        assert op(first, "record_create", request) == status["receipt"]
+        status = op(first, "genericReceipt", {"operationId": uid(6)})
+        assert status["status"] == "committed" and status["resourceState"] == "active"
+        assert op(first, "recordCreate", request) == status["receipt"]
         assert state["writes"] == 1
-        op(second, "generic_receipt", {"operation_id": uid(6)}, expected=7)
-        deletion = {"operation_id": uid(9), "record_id": uid(8), "confirm": "DELETE"}
-        result = op(first, "record_delete", deletion)
-        assert op(first, "record_delete", deletion) == result
-        assert op(first, "generic_receipt", {"operation_id": uid(6)})["receipt"] is None
-        op(first, "record_create", request, expected=10)
-        checkpoint = {"operation_id": uid(10), "conversation_id": uid(4), "checkpoint_id": uid(5), "source_revision": 2, "source_head_id": uid(7), "coverage": [{"message_id": uid(7), "sequence": 1, "record_version": 1}], "coverage_commitment": "5747884bc3ffabcb941ec8fd0b194f0cb200e576957703d82ccd567260d704b7", "dependencies": [], "format": "core.context@1", "payload": PAYLOAD, "payload_salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "payload_commitment": "5dcb3850a6bb1a2430b664efdb46adb224dd2b4bff749fb1869b751d2d2a24ca"}
-        reader = invoke(open_client, [], {"origin": origin, "ca_pem": ca[1].public_bytes(pem).decode()})
+        op(second, "genericReceipt", {"operationId": uid(6)}, expected=7)
+        deletion = {"operationId": uid(9), "recordId": uid(8), "confirm": "DELETE"}
+        result = op(first, "recordDelete", deletion)
+        assert op(first, "recordDelete", deletion) == result
+        assert op(first, "genericReceipt", {"operationId": uid(6)})["receipt"] is None
+        op(first, "recordCreate", request, expected=10)
+        checkpoint = {"operationId": uid(10), "conversationId": uid(4), "checkpointId": uid(5), "sourceRevision": 2, "sourceHeadId": uid(7), "coverage": [{"messageId": uid(7), "sequence": 1, "recordVersion": 1}], "coverageCommitment": "5747884bc3ffabcb941ec8fd0b194f0cb200e576957703d82ccd567260d704b7", "dependencies": [], "format": "core.context@1", "payload": PAYLOAD, "payloadSalt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "payloadCommitment": "5dcb3850a6bb1a2430b664efdb46adb224dd2b4bff749fb1869b751d2d2a24ca"}
+        reader = invoke(open_client, [], {"origin": origin, "caPem": ca[1].public_bytes(pem).decode()})
         clients.append(reader)
-        account(reader, "authorize_scoped", device_name="read-only receipt fixture", scopes=READ_SCOPES)
+        account(reader, "authorizeScoped", deviceName="read-only receipt fixture", scopes=READ_SCOPES)
         time.sleep(5.1)
-        account(reader, "poll")
-        op(reader, "generic_capabilities")
-        query = {"conversation_id": uid(4), "operation_id": uid(10)}
+        account(reader, "pollAuthorization")
+        op(reader, "genericCapabilities")
+        query = {"conversationId": uid(4), "operationId": uid(10)}
         before = state["checkpoint_receipt_requests"]
-        op(reader, "checkpoint_receipt", query, expected=7)
+        op(reader, "checkpointReceipt", query, expected=7)
         assert state["checkpoint_receipt_requests"] == before  # SDK denies before HTTP
-        assert op(first, "checkpoint_receipt", query) is None
+        assert op(first, "checkpointReceipt", query) is None
         state["drop_next"] = True
         writes = state["writes"]
-        op(first, "checkpoint_create", checkpoint, expected=4)
+        op(first, "checkpointCreate", checkpoint, expected=4)
         assert state["writes"] == writes + 1
-        ack = op(first, "checkpoint_receipt", query)
+        ack = op(first, "checkpointReceipt", query)
         assert state["writes"] == writes + 1  # recovery never repeats the mutation
-        op(second, "checkpoint_receipt", query, expected=7)
-        assert ack["binding"]["device_id"] == uid(2)
-        assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] == ack
-        deleted = op(first, "checkpoint_delete", {"operation_id": uid(11), "conversation_id": uid(4), "checkpoint_id": uid(5), "confirm": "DELETE"})
+        op(second, "checkpointReceipt", query, expected=7)
+        assert ack["binding"]["deviceId"] == uid(2)
+        assert op(first, "genericReceipt", {"operationId": uid(10)})["receipt"] == ack
+        deleted = op(first, "checkpointDelete", {"operationId": uid(11), "conversationId": uid(4), "checkpointId": uid(5), "confirm": "DELETE"})
         assert deleted["deleted"] is True
-        assert op(first, "generic_receipt", {"operation_id": uid(10)})["receipt"] is None
-        op(first, "generic_changes", {"after": 999}, expected=16)
+        assert op(first, "genericReceipt", {"operationId": uid(10)})["receipt"] is None
+        op(first, "genericChanges", {"after": 999}, expected=16)
         # Hold real HTTPS responses while another ABI call rotates/replaces
         # the same handle's session. No timing assumptions about network ordering:
         # the handler signals when it has authenticated the detached request.
         for scenario, status, expected in [("refresh_success", 200, 0), ("refresh_401", 401, 17), ("replacement", 200, 17)]:
-            account(first, "authorize_scoped", device_name="concurrency fixture", scopes=SCOPES)
+            account(first, "authorizeScoped", deviceName="concurrency fixture", scopes=SCOPES)
             time.sleep(5.1)
             state["next_ttl"] = 17
-            account(first, "poll")
-            op(first, "generic_capabilities")
-            action = "generic_capabilities" if scenario == "replacement" else "generic_sync_state"
+            account(first, "pollAuthorization")
+            op(first, "genericCapabilities")
+            action = "genericCapabilities" if scenario == "replacement" else "genericSyncState"
             gate = {"path": BASE + ("/capabilities" if scenario == "replacement" else "/sync-state"), "status": status, "started": threading.Event(), "release": threading.Event()}
             state["gate"] = gate
             outcomes = []
@@ -301,25 +302,25 @@ with tempfile.TemporaryDirectory() as tmp:
                 assert gate["started"].wait(5), scenario
                 before = state.get("rotations", 0)
                 if scenario == "replacement":
-                    account(first, "restore")
-                    op(first, "generic_capabilities")
+                    account(first, "restoreSession")
+                    op(first, "genericCapabilities")
                 else:
                     time.sleep(2.1)  # expires_in minus the SDK's 15-second margin
-                    account(first, "identity")
+                    account(first, "getIdentity")
                 assert state["rotations"] == before + 1
             finally:
                 gate["release"].set()
                 worker.join(5)
             assert not worker.is_alive(), scenario
             assert outcomes == ["ok"], (scenario, outcomes)
-            account(first, "identity")
-            assert op(first, "generic_sync_state")["cursor"] == state["cursor"]
+            account(first, "getIdentity")
+            assert op(first, "genericSyncState")["cursor"] == state["cursor"]
             assert state["rotations"] == before + 1  # stale 401 never logs out/rotates again
         print("PASS: detached HTTPS success/401 across refresh and stale discovery across session replacement")
     finally:
         for client in clients:
             try:
-                account(client, "forget_local")
+                account(client, "forgetLocal")
             finally:
                 release(client)
         server.shutdown()

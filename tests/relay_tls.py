@@ -5,6 +5,7 @@ Usage: python tests/relay_tls.py target/release/toastlink_ffi.dll
 """
 
 import ctypes as c
+from public_json import public
 import hashlib
 import http.server
 import json
@@ -20,10 +21,11 @@ from tls_identity import identity, pem, serialization
 
 dll = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
 u64, size = c.c_uint64, c.c_size_t
-open_client, call, copy, release = [
-    getattr(dll, "toast_account_v2_" + n) for n in ("open", "call", "copy", "release")]
-relay_open, relay_call, relay_chat, relay_next, relay_cancel = [
-    getattr(dll, "toast_relay_v1_" + n) for n in ("open", "call", "chat", "next", "cancel")]
+open_client, call, copy, release = (
+    dll.toastAccountOpen, dll.toastAccountCall, dll.toastCopy, dll.toastRelease)
+relay_open, relay_call, relay_chat, relay_next, relay_cancel = (
+    dll.toastRelayOpen, dll.toastRelayCall, dll.toastRelayChat, dll.toastRelayNext,
+    dll.toastRelayCancel)
 open_client.argtypes = [c.c_char_p, size, c.POINTER(u64)]
 call.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
 copy.argtypes = [u64, c.c_void_p, size, c.POINTER(size)]
@@ -33,7 +35,7 @@ relay_call.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
 relay_chat.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
 relay_next.argtypes = [u64, c.c_uint32, c.POINTER(u64)]
 relay_cancel.argtypes = [u64]
-WAIT, END = 18, 19
+WAIT, END = 18, 19  # TOAST_WAIT, TOAST_END
 
 
 def take(handle):
@@ -268,28 +270,28 @@ with tempfile.TemporaryDirectory() as tmp:
                 "ca_sha256": hashlib.sha256(der).hexdigest()}
     state["endpoints"] = [published(relay_ca)]
 
-    options = json.dumps(dict(origin=origin, ca_pem=account_ca[1].public_bytes(pem).decode())).encode()
+    options = json.dumps(dict(origin=origin, caPem=account_ca[1].public_bytes(pem).decode())).encode()
     client = u64()
     assert open_client(options, len(options), c.byref(client)) == 0
     client = client.value
     try:
         open_relay(client, 9)  # not signed in
-        account_op(client, "authorize_scoped", device_name="relay fixture", scopes=["profile", "inference"])
+        account_op(client, "authorizeScoped", deviceName="relay fixture", scopes=["profile", "inference"])
         time.sleep(5.1)
-        account_op(client, "poll")
+        account_op(client, "pollAuthorization")
 
         # Published, pinned, token-authenticated.
         relay = open_relay(client)
         assert relay_op(relay, "endpoint")["origin"] == relay_origin
-        assert relay_op(relay, "models") == MODELS
+        assert relay_op(relay, "models") == public(MODELS)
         assert state["tokens_issued"] == 1
-        assert relay_op(relay, "model", model="qwen3:4b")["context_window"] == 8192
+        assert relay_op(relay, "model", model="qwen3:4b")["contextWindow"] == 8192
         relay_op(relay, "model", 12, model="missing")
         assert state["tokens_issued"] == 1  # reused while fresh
 
         # A refused token is renewed once, then the call goes through.
         state["relay_401"] = 1
-        assert relay_op(relay, "models") == MODELS
+        assert relay_op(relay, "models") == public(MODELS)
         assert state["tokens_issued"] == 2
 
         # Streaming: every event in order, then the end.
@@ -383,8 +385,8 @@ with tempfile.TemporaryDirectory() as tmp:
         state["endpoints"] = []
         open_relay(client, 12)
     finally:
-        account_op(client, "forget_local")
+        account_op(client, "forgetLocal")
         release(client)
         account_server.shutdown()
         relay_server.shutdown()
-print("relay ABI v1: ok")
+print("relay area: ok")

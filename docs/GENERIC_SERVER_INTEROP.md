@@ -26,11 +26,11 @@ Supply a fresh JSON manifest (no bearer or refresh tokens):
 ```powershell
 cargo build --locked -p toastlink-ffi
 python tests/generic_server_interop.py disposable-fixture.json
-python tests/generic_server_interop.py disposable-fixture.json --execute --dll target/debug/toastlink_ffi.dll
+python tests/generic_server_interop.py disposable-fixture.json --execute --dll target/debug/toastram_connect.dll
 ```
 
 Default invocation validates and prints a plan without loading the DLL, enrolling or making network calls. `--execute` enrolls a writer and read-only device, discovers exact candidate features, appends/reads generic content through the SDK, creates a checkpoint, denies read-only receipt lookup, recovers the writer's narrow/general receipts and consumes the generic change feed. It does not retry mutations, import credentials, enable application records or delete installed data. Best-effort device revocation/local credential cleanup runs in finally; the disposable provisioner must still perform unconditional teardown.
 
 Record SDK/server commit IDs, platform, exact feature/grant inventories and each step's result without credentials or payload dumps. This prepared runner has not yet executed against a real server fixture. It does not inject a real-server ACK loss, test crash/nonce durability, concurrent append/fork, transitive lineage, restore, legacy feeds or plugin namespace isolation. Those remain separate qualification gates before any Desktop activation. Synthetic HTTPS lost-ACK coverage does not replace them.
 
-For the server-owned CI fixture, `run(fixture_path, dll, approve=callback)` uses the same validated public ABI path. The callback may approve only the exact fresh fixture device name and requested scopes using the real server grant store. It is not exposed as a CLI flag. Linux builds use `target/debug/libtoastlink_ffi.so`; Windows uses the DLL. The server checkout running the fixture must verify that its runtime implementation is unchanged from the pinned baseline and record its actual full checkout separately.
+For the server-owned CI fixture, `run(fixture_path, dll, approve=callback)` uses the same validated public ABI path. The callback may approve only the exact fresh fixture device name and requested scopes using the real server grant store. It is not exposed as a CLI flag. Linux builds use `target/debug/libtoastram_connect.so`; Windows uses the DLL. The server checkout running the fixture must verify that its runtime implementation is unchanged from the pinned baseline and record its actual full checkout separately.

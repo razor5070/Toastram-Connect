@@ -55,13 +55,13 @@ pub unsafe extern "C" fn toastCopy(
     capacity: usize,
     size: *mut usize,
 ) -> i32 {
-    unsafe { crate::account::toast_account_v2_copy(result, destination, capacity, size) }
+    unsafe { crate::account::copy(result, destination, capacity, size) }
 }
 
 /// Release any handle exactly once. Releasing an open operation cancels it.
 #[no_mangle]
 pub extern "C" fn toastRelease(handle: u64) -> i32 {
-    crate::account::toast_account_v2_release(handle)
+    crate::account::release(handle)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 """Contract V2 operation ABI (toastOp*) against ToastRAM's real transport host.
 
-Usage: python tests/operation_tls.py <toastlink_ffi library> [ToastRAM checkout]
+Usage: python tests/operation_tls.py <toastram_connect library> [ToastRAM checkout]
 
 A disposable TLS server answers the account sign-in endpoints itself and
 hands /capabilities and /services* to ToastRAM's own toastram_transport_http
@@ -43,8 +43,8 @@ def bind(name, args):
     return fn
 
 
-open_client = bind("toast_account_v2_open", [c.c_char_p, size, P(u64)])
-call = bind("toast_account_v2_call", [u64, c.c_char_p, size, P(u64)])
+open_client = bind("toastAccountOpen", [c.c_char_p, size, P(u64)])
+call = bind("toastAccountCall", [u64, c.c_char_p, size, P(u64)])
 begin = bind("toastOpBegin", [u64, c.c_char_p, size, P(u64)])
 write = bind("toastOpWrite", [u64, c.c_char_p, size, u32, u32, P(size)])
 finish = bind("toastOpFinishInput", [u64])
@@ -54,7 +54,7 @@ cancel = bind("toastOpCancel", [u64])
 copy = bind("toastCopy", [u64, c.c_void_p, size, P(size)])
 version = bind("toastVersion", [P(u64)])
 release = bind("toastRelease", [u64])
-WAIT, END = 18, 19
+WAIT, END = 18, 19  # TOAST_WAIT, TOAST_END
 META, BYTES, MESSAGE, PROGRESS = 1, 2, 3, 4
 MiB = 1 << 20
 
@@ -419,7 +419,7 @@ def _(client):
     small = u64()
     assert open_client(raw, len(raw), c.byref(small)) == 0
     try:
-        account_call(small.value, "restore")  # same vault entry, no second sign-in
+        account_call(small.value, "restoreSession")  # same vault entry, no second sign-in
         op = start(small.value, {"service": "loopback", "operation": "echoMessage",
                                  "input": {"mediaType": "application/json"}})
         accepted = size()
@@ -463,13 +463,13 @@ with tempfile.TemporaryDirectory() as tmp:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"https://127.0.0.1:{server.server_port}"
-    options = json.dumps(dict(origin=origin, ca_pem=ca[1].public_bytes(pem).decode())).encode()
+    options = json.dumps(dict(origin=origin, caPem=ca[1].public_bytes(pem).decode())).encode()
     handle = u64()
     assert open_client(options, len(options), c.byref(handle)) == 0
     client = handle.value
-    account_call(client, "authorize", device_name="operation fixture")
+    account_call(client, "authorize", deviceName="operation fixture")
     time.sleep(5.1)
-    account_call(client, "poll")
+    account_call(client, "pollAuthorization")
     failures = 0
     try:
         for name, fn in checks:
@@ -485,7 +485,7 @@ with tempfile.TemporaryDirectory() as tmp:
     finally:
         reopened = u64()
         if open_client(options, len(options), c.byref(reopened)) == 0:
-            account_call(reopened.value, "forget_local", 0)
+            account_call(reopened.value, "forgetLocal", 0)
             release(reopened.value)
     print(f"{len(checks) + 1 - failures} passed, {failures} failed")
     sys.exit(1 if failures else 0)

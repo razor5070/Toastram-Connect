@@ -28,8 +28,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = ROOT / "schema" / "function-schema.json"
-# The C ABI's public headers (toastlink.hpp wraps them and adds nothing).
-HEADERS = ("toast.h", "toast_account_v2.h", "toast_relay_v1.h", "toast_op.h")
+# The C ABI's public headers (toastram.h includes them all; toastram.hpp
+# wraps them and adds nothing).
+HEADERS = ("toast.h", "toast_account.h", "toast_relay.h", "toast_op.h")
 TYPE_WORDS = {"const", "unsigned", "signed", "char", "void", "int", "size_t",
               "int32_t", "uint8_t", "uint32_t", "uint64_t", "int64_t"}
 FORMAT = 1

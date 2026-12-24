@@ -18,13 +18,13 @@ import threading
 import time
 import uuid
 from tls_identity import identity, pem, serialization
+from public_json import public
 
 dll = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
 u64, size = c.c_uint64, c.c_size_t
-open_client, call, copy, release = [
-    getattr(dll, "toast_account_v2_" + name)
-    for name in ("open", "call", "copy", "release")
-]
+open_client, call, copy, release = (
+    dll.toastAccountOpen, dll.toastAccountCall, dll.toastCopy, dll.toastRelease
+)
 open_client.argtypes = [c.c_char_p, size, c.POINTER(u64)]
 call.argtypes = [u64, c.c_char_p, size, c.POINTER(u64)]
 copy.argtypes = [u64, c.c_void_p, size, c.POINTER(size)]
@@ -311,7 +311,7 @@ with tempfile.TemporaryDirectory() as tmp:
     server.socket = tls.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     origin = f"https://127.0.0.1:{server.server_port}"
-    options = dict(origin=origin, ca_pem=ca[1].public_bytes(pem).decode())
+    options = dict(origin=origin, caPem=ca[1].public_bytes(pem).decode())
     invoke(open_client, [], dict(options, origin=origin.replace("https", "http")), 2)
     invoke(
         open_client,
@@ -325,20 +325,20 @@ with tempfile.TemporaryDirectory() as tmp:
     del state["endpoint"]
     client = invoke(open_client, [], options)
     try:
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
 
         def authorize():
-            meta = operation(client, "authorize", device_name="disposable fixture")
+            meta = operation(client, "authorize", deviceName="disposable fixture")
             assert device_secret not in str(meta) and meta["interval"] == 5
             before = state["polls"]
-            operation(client, "poll", 5)
+            operation(client, "pollAuthorization", 5)
             assert before == state["polls"]
             time.sleep(5.1)
 
         state["ttl"] = 1
-        operation(client, "authorize", device_name="expiring")
+        operation(client, "authorize", deviceName="expiring")
         time.sleep(1.1)
-        operation(client, "poll", 8)
+        operation(client, "pollAuthorization", 8)
         state.pop("ttl")
         for decision, expected in [
             ("authorization_pending", 5),
@@ -348,9 +348,9 @@ with tempfile.TemporaryDirectory() as tmp:
         ]:
             authorize()
             state["decision"] = decision
-            operation(client, "poll", expected)
+            operation(client, "pollAuthorization", expected)
             if decision == "slow_down":
-                operation(client, "poll", 5)
+                operation(client, "pollAuthorization", 5)
         state.pop("decision")
 
         # Once issuance succeeds, retries must verify/store the same tokens,
@@ -358,23 +358,23 @@ with tempfile.TemporaryDirectory() as tmp:
         authorize()
         state["me_failure"] = 503
         before = state["polls"]
-        operation(client, "poll", 1503)
+        operation(client, "pollAuthorization", 1503)
         assert state["polls"] == before + 1
-        operation(client, "poll", 1503)
+        operation(client, "pollAuthorization", 1503)
         assert state["polls"] == before + 1
         state.pop("me_failure")
-        recovered = operation(client, "poll")
-        assert recovered["account_id"] == state["account"]
+        recovered = operation(client, "pollAuthorization")
+        assert recovered["accountId"] == state["account"]
         assert state["polls"] == before + 1
-        operation(client, "poll", 8)
+        operation(client, "pollAuthorization", 8)
 
         # Terminal authorization failures discard retained credentials.
         authorize()
         state["me_failure"] = 401
         before = state["polls"]
-        operation(client, "poll", 9)
+        operation(client, "pollAuthorization", 9)
         state.pop("me_failure")
-        operation(client, "poll", 8)
+        operation(client, "pollAuthorization", 8)
         assert state["polls"] == before + 1
 
         # A transient error cannot extend the issued credential's lifetime.
@@ -382,71 +382,71 @@ with tempfile.TemporaryDirectory() as tmp:
         state["access_ttl"] = 1
         state["me_failure"] = 503
         before = state["polls"]
-        operation(client, "poll", 1503)
+        operation(client, "pollAuthorization", 1503)
         state.pop("me_failure")
         time.sleep(1.1)
-        operation(client, "poll", 8)
+        operation(client, "pollAuthorization", 8)
         assert state["polls"] == before + 1
 
         authorize()
         state["access_ttl"] = 10
-        account = operation(client, "poll")
-        assert account["account_id"] == state["account"] and set(account) == {
-            "account_id",
-            "device_id",
+        account = operation(client, "pollAuthorization")
+        assert account["accountId"] == state["account"] and set(account) == {
+            "accountId",
+            "deviceId",
             "scope",
             "username",
         }
         previous_refresh = state["refresh"]
-        assert operation(client, "identity") == account
+        assert operation(client, "getIdentity") == account
         assert previous_refresh != state["refresh"], (
             "near-expiry access did not rotate automatically"
         )
-        assert operation(client, "list_personas") == [persona]
-        assert operation(client, "persona", persona_id=persona["id"]) == persona
-        metadata=operation(client,"visuals",persona_id=persona["id"])
-        assert metadata==visual_metadata
-        atlas_args=dict(persona_id=persona["id"],kind="sprites",sha256=atlas_hash,mime="image/png")
-        atlas_result=operation(client,"visual_asset",**atlas_args)
-        assert base64.b64decode(atlas_result["data_base64"],validate=True)==atlas_bytes
-        assert len(atlas_result["data_base64"])==4*((len(atlas_bytes)+2)//3)
+        assert operation(client, "listPersonas") == public([persona])
+        assert operation(client, "getPersona", personaId=persona["id"]) == public(persona)
+        metadata=operation(client,"personaVisuals",personaId=persona["id"])
+        assert metadata==public(visual_metadata)
+        atlas_args=dict(personaId=persona["id"],kind="sprites",sha256=atlas_hash,mime="image/png")
+        atlas_result=operation(client,"visualAsset",**atlas_args)
+        assert base64.b64decode(atlas_result["dataBase64"],validate=True)==atlas_bytes
+        assert len(atlas_result["dataBase64"])==4*((len(atlas_bytes)+2)//3)
         assert atlas_result["sha256"]==atlas_hash and atlas_result["mime"]=="image/png"
         state["oversize_visual"]=True
-        operation(client,"visual_asset",3,**atlas_args)
+        operation(client,"visualAsset",3,**atlas_args)
         state.pop("oversize_visual")
-        operation(client,"visual_asset",3,**dict(atlas_args,kind="expansion"))
-        operation(client,"expansion_manifest",3,persona_id=persona["id"])
+        operation(client,"visualAsset",3,**dict(atlas_args,kind="expansion"))
+        operation(client,"expansionManifest",3,personaId=persona["id"])
         state["visual_metadata"]=dict(revision=7,avatar=None,sprites=None,manifest=None)
-        assert operation(client,"visuals",persona_id=persona["id"])["revision"]==7
+        assert operation(client,"personaVisuals",personaId=persona["id"])["revision"]==7
         for field in ("manifest","studio_review"):
             broken=deepcopy_module.deepcopy(visual_metadata)
             broken[field]=None
             state["visual_metadata"]=broken
-            operation(client,"visuals",3,persona_id=persona["id"])
+            operation(client,"personaVisuals",3,personaId=persona["id"])
         broken=deepcopy_module.deepcopy(visual_metadata)
         broken["manifest"]["frames"]["arms_crossed"][7]["x"]=0
         state["visual_metadata"]=broken
-        operation(client,"visuals",3,persona_id=persona["id"])
+        operation(client,"personaVisuals",3,personaId=persona["id"])
         state.pop("visual_metadata")
-        photo=operation(client,"persona_photo",persona_id=persona["id"],sha256=photo_hash)
-        assert base64.b64decode(photo["data_base64"],validate=True)==photo_bytes
-        operation(client,"persona_photo",3,persona_id=persona["id"],sha256="0"*64)
+        photo=operation(client,"personaPhoto",personaId=persona["id"],sha256=photo_hash)
+        assert base64.b64decode(photo["dataBase64"],validate=True)==photo_bytes
+        operation(client,"personaPhoto",3,personaId=persona["id"],sha256="0"*64)
         state["bad_photo"]=True
-        operation(client,"persona_photo",3,persona_id=persona["id"],sha256=photo_hash)
+        operation(client,"personaPhoto",3,personaId=persona["id"],sha256=photo_hash)
         state["bad_photo"]=False
-        operation(client,"persona_photo",12,persona_id=uid(),sha256=photo_hash)
-        visual_args=dict(persona_id=persona["id"],kind="avatar",sha256=visual_hash,mime="image/png")
-        result=operation(client,"visual_asset",**visual_args)
-        assert base64.b64decode(result["data_base64"],validate=True)==visual_bytes
+        operation(client,"personaPhoto",12,personaId=uid(),sha256=photo_hash)
+        visual_args=dict(personaId=persona["id"],kind="avatar",sha256=visual_hash,mime="image/png")
+        result=operation(client,"visualAsset",**visual_args)
+        assert base64.b64decode(result["dataBase64"],validate=True)==visual_bytes
         assert result["sha256"]==visual_hash and result["mime"]=="image/png"
-        operation(client,"visual_asset",3,**dict(visual_args,sha256="0"*64))
+        operation(client,"visualAsset",3,**dict(visual_args,sha256="0"*64))
         state["bad_visual"]=True
-        operation(client,"visual_asset",3,**visual_args)
+        operation(client,"visualAsset",3,**visual_args)
         state["bad_visual"]=False
-        operation(client,"visual_asset",12,**dict(visual_args,persona_id=uid()))
-        operation(client,"visuals",12,persona_id=uid())
-        operation(client,"visual_asset",3,**dict(visual_args,kind="../avatar"))
-        operation(client,"visual_asset",3,**dict(visual_args,mime="text/html"))
+        operation(client,"visualAsset",12,**dict(visual_args,personaId=uid()))
+        operation(client,"personaVisuals",12,personaId=uid())
+        operation(client,"visualAsset",3,**dict(visual_args,kind="../avatar"))
+        operation(client,"visualAsset",3,**dict(visual_args,mime="text/html"))
         # HD is allowed only after verified same-persona/same-hash metadata.
         compressor=zlib.compressobj()
         hd_stream=[]
@@ -461,7 +461,7 @@ with tempfile.TemporaryDirectory() as tmp:
         hd_hash=hashlib.sha256(hd_bytes).hexdigest()
         state["atlas_bytes"]=hd_bytes;state["atlas_hash"]=hd_hash
         state["oversize_visual"]=True
-        operation(client,"visual_asset",3,persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        operation(client,"visualAsset",3,personaId=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
         state.pop("oversize_visual")
         hd=deepcopy_module.deepcopy(visual_metadata);hd["sprites"].update(sha256=hd_hash,quality="hd",frame_size=[576,720])
         for frames in hd["manifest"]["frames"].values():
@@ -473,96 +473,96 @@ with tempfile.TemporaryDirectory() as tmp:
             provenance=dict(schema="toastram.avatar-portable.v1" if kind=="portable_import" else "toastram.avatar-owner-upload.v1",preview_sha256=visual_hash,atlas_sha256=hd_hash,animation_selection=selection,animation_playback=playback)
             if kind=="owner_upload":provenance.update(persona_id=persona["id"],package_sha256="c"*64)
             metadata[kind]=provenance;state["visual_metadata"]=metadata
-            assert operation(client,"visuals",persona_id=persona["id"])==metadata
-        result=operation(client,"visual_asset",persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
-        assert len(result["data_base64"])==89478488
-        assert hashlib.sha256(base64.b64decode(result["data_base64"],validate=True)).hexdigest()==hd_hash
+            assert operation(client,"personaVisuals",personaId=persona["id"])==public(metadata)
+        result=operation(client,"visualAsset",personaId=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        assert len(result["dataBase64"])==89478488
+        assert hashlib.sha256(base64.b64decode(result["dataBase64"],validate=True)).hexdigest()==hd_hash
         state["oversize_visual"]=True
-        operation(client,"visual_asset",3,persona_id=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
+        operation(client,"visualAsset",3,personaId=persona["id"],kind="sprites",sha256=hd_hash,mime="image/png")
         state.pop("oversize_visual")
         for k in ("visual_metadata","atlas_bytes","atlas_hash"):state.pop(k)
-        assert operation(client,"visuals",persona_id=persona["id"])==visual_metadata
-        assert operation(client, "blank", activate=True)["name"] == ""
+        assert operation(client,"personaVisuals",personaId=persona["id"])==public(visual_metadata)
+        assert operation(client, "createBlankPersona", activate=True)["name"] == ""
         assert (
-            operation(client, "generate", model="fixture", activate=True)["id"]
+            operation(client, "generatePersona", model="fixture", activate=True)["id"]
             == persona["id"]
         )
-        assert operation(client, "activate", persona_id=persona["id"])["active"]
+        assert operation(client, "activatePersona", personaId=persona["id"])["active"]
         assert (
             operation(
                 client,
-                "update",
-                persona_id=persona["id"],
+                "updatePersona",
+                personaId=persona["id"],
                 name="",
                 profile="edited",
-                expected_revision=1,
+                expectedRevision=1,
                 actor="user",
             )["revision"]
             == 2
         )
         operation(
             client,
-            "delete_persona",
+            "deletePersona",
             3,
-            persona_id=persona["id"],
-            expected_revision=2,
+            personaId=persona["id"],
+            expectedRevision=2,
             confirm="no",
         )
         assert operation(
             client,
-            "delete_persona",
-            persona_id=persona["id"],
-            expected_revision=2,
+            "deletePersona",
+            personaId=persona["id"],
+            expectedRevision=2,
             confirm="DELETE",
         )
-        assert operation(client, "active_persona") == persona
+        assert operation(client, "activePersona") == public(persona)
         answer = uid()
-        key = dict(persona_id=persona["id"], answer_id=answer, revision=1)
+        key = dict(personaId=persona["id"], answerId=answer, revision=1)
         evidence = {"answer_id": answer, "revision": 1, "sources": []}
-        assert operation(client, "store_evidence", evidence=evidence, **key) == {"stored": True}
-        assert operation(client, "load_evidence", **key) == {"evidence": evidence}
-        assert operation(client, "load_evidence", **dict(key, revision=2)) == {"evidence": None}
+        assert operation(client, "storeEvidence", evidence=evidence, **key) == {"stored": True}
+        assert operation(client, "loadEvidence", **key) == {"evidence": evidence}
+        assert operation(client, "loadEvidence", **dict(key, revision=2)) == {"evidence": None}
 
         assert (
             operation(
-                client, "save_memory", persona_id=persona["id"], content="m", weight=0.5
+                client, "saveMemory", personaId=persona["id"], content="m", weight=0.5
             )
             == memory
         )
         assert (
-            operation(client, "search", persona_id=persona["id"], query="m", limit=1)[
+            operation(client, "searchMemories", personaId=persona["id"], query="m", limit=1)[
                 0
             ]["id"]
             == memory
         )
-        operation(client, "search", 1400, persona_id=uid(), query="m", limit=1)
+        operation(client, "searchMemories", 1400, personaId=uid(), query="m", limit=1)
         operation(
             client,
-            "update",
+            "updatePersona",
             10,
-            persona_id=persona["id"],
+            personaId=persona["id"],
             name="x",
             profile="",
-            expected_revision=0,
+            expectedRevision=0,
             actor="user",
         )
         assert (
             operation(
                 client,
-                "prepare",
-                persona_id=persona["id"],
+                "prepareChat",
+                personaId=persona["id"],
                 messages=[],
-                memory_query="",
-                memory_limit=0,
+                memoryQuery="",
+                memoryLimit=0,
             )["messages"][0]["content"]
             == "server prepared"
         )
         for query, extra in (
             ("classic fixture", {}),
-            ("hybrid fixture", {"retrieval_mode": "semantic_hybrid"}),
+            ("hybrid fixture", {"retrievalMode": "semantic_hybrid"}),
         ):
-            prepared = operation(client, "prepare", persona_id=persona["id"],
-                                 messages=[], memory_query=query, memory_limit=20, **extra)
+            prepared = operation(client, "prepareChat", personaId=persona["id"],
+                                 messages=[], memoryQuery=query, memoryLimit=20, **extra)
             assert prepared["messages"][0]["content"] == "server prepared"
         # Another issuer (even with the same CA) cannot restore this device.
         old_origin = origin
@@ -572,7 +572,7 @@ with tempfile.TemporaryDirectory() as tmp:
         try:
             origin = f"https://127.0.0.1:{other.server_port}"
             foreign = invoke(open_client, [], dict(options, origin=origin))
-            operation(foreign, "restore", 9)
+            operation(foreign, "restoreSession", 9)
             release(foreign)
         finally:
             origin = old_origin
@@ -594,17 +594,17 @@ with tempfile.TemporaryDirectory() as tmp:
         old = state["refresh"]
         release(client)
         client = invoke(open_client, [], options)
-        operation(client, "restore")
+        operation(client, "restoreSession")
         assert old != state["refresh"]
         # A successful rotation followed by failed /me verification keeps a
         # secure successor journal. Retrying never consumes the predecessor again.
         state["me_failure"] = 503
         before = state["polls"]
         predecessor = state["refresh"]
-        operation(client, "restore", 1503)
+        operation(client, "restoreSession", 1503)
         assert state["refresh"] != predecessor
         successor = state["refresh"]
-        operation(client, "restore", 1503)
+        operation(client, "restoreSession", 1503)
         assert state["polls"] == before + 1 and state["refresh"] == successor
         release(client)
         client = invoke(open_client, [], options)
@@ -613,93 +613,93 @@ with tempfile.TemporaryDirectory() as tmp:
         recovery_script = r"""
 import ctypes as c, json, pathlib, sys
 lib = c.CDLL(str(pathlib.Path(sys.argv[1]).resolve()))
-for name in ('open', 'call'):
-    getattr(lib, 'toast_account_v2_' + name).argtypes = ([c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)] if name == 'open' else [c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)])
-lib.toast_account_v2_release.argtypes = [c.c_uint64]
+lib.toastAccountOpen.argtypes = [c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)]
+lib.toastAccountCall.argtypes = [c.c_uint64, c.c_char_p, c.c_size_t, c.POINTER(c.c_uint64)]
+lib.toastRelease.argtypes = [c.c_uint64]
 raw = sys.stdin.buffer.read()
 client, result = c.c_uint64(), c.c_uint64()
-assert lib.toast_account_v2_open(raw, len(raw), c.byref(client)) == 0
+assert lib.toastAccountOpen(raw, len(raw), c.byref(client)) == 0
 try:
-    command = b'{"op":"restore"}'
-    assert lib.toast_account_v2_call(client.value, command, len(command), c.byref(result)) == 0
-    assert lib.toast_account_v2_release(result.value) == 0
+    command = b'{"op":"restoreSession"}'
+    assert lib.toastAccountCall(client.value, command, len(command), c.byref(result)) == 0
+    assert lib.toastRelease(result.value) == 0
 finally:
-    lib.toast_account_v2_release(client.value)
+    lib.toastRelease(client.value)
 """
         subprocess.run([sys.executable, "-c", recovery_script, str(pathlib.Path(sys.argv[1]).resolve())],
                        input=json.dumps(options).encode(), check=True, timeout=30)
         assert state["polls"] == before + 1 and state["refresh"] == successor
-        operation(client, "restore")  # A verified normal record rotates normally.
+        operation(client, "restoreSession")  # A verified normal record rotates normally.
 
         # Expired pending access rotates its saved successor, not its predecessor.
         state["access_ttl"] = 1
         state["me_failure"] = 503
         before = state["polls"]
-        operation(client, "restore", 1503)
+        operation(client, "restoreSession", 1503)
         time.sleep(1.1)
         state.pop("me_failure")
-        operation(client, "restore")
+        operation(client, "restoreSession")
         assert state["polls"] == before + 2
 
         # A terminal verification rejection quarantines the journal.
         state["me_failure"] = 401
         before = state["polls"]
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
         state.pop("me_failure")
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
         assert state["polls"] == before + 1
         authorize()
-        operation(client, "poll")
+        operation(client, "pollAuthorization")
         # Simulate another process already consuming the stored predecessor.
         state["refresh"] = token()
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
         authorize()
-        operation(client, "poll")
+        operation(client, "pollAuthorization")
         state["revoked"] = True
-        operation(client, "active_persona", 9)
-        operation(client, "restore", 9)
+        operation(client, "activePersona", 9)
+        operation(client, "restoreSession", 9)
         state["revoked"] = False
         authorize()
-        operation(client, "poll")
+        operation(client, "pollAuthorization")
         assert operation(
-            client, "delete_memory", persona_id=persona["id"], memory_id=memory
+            client, "deleteMemory", personaId=persona["id"], memoryId=memory
         )
         operation(
             client,
-            "save_memory",
-            persona_id=persona["id"],
+            "saveMemory",
+            personaId=persona["id"],
             content="account one",
             weight=0.5,
         )
         state["interrupt"] = True
-        operation(client, "restore", 4)
+        operation(client, "restoreSession", 4)
         release(client)
         client = invoke(open_client, [], options)
         before = state["polls"]
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
         assert state["polls"] == before
         state.pop("interrupt")
         authorize()
-        operation(client, "poll")
+        operation(client, "pollAuthorization")
         state["account"] = uid()
-        operation(client, "restore", 9)
+        operation(client, "restoreSession", 9)
         authorize()
-        operation(client, "poll")
+        operation(client, "pollAuthorization")
         assert (
             operation(
-                client, "search", persona_id=persona["id"], query="account one", limit=1
+                client, "searchMemories", personaId=persona["id"], query="account one", limit=1
             )
             == []
         )
         assert not operation(
-            client, "delete_memory", persona_id=persona["id"], memory_id=memory
+            client, "deleteMemory", personaId=persona["id"], memoryId=memory
         )
-        operation(client, "disconnect")
+        operation(client, "signOut")
         assert state["revoked"]
-        operation(client, "identity", 9)
-        operation(client, "restore", 9)
+        operation(client, "getIdentity", 9)
+        operation(client, "restoreSession", 9)
     finally:
-        operation(client, "forget_local")
+        operation(client, "forgetLocal")
         release(client)
         server.shutdown()
         server.server_close()

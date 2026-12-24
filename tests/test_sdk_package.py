@@ -48,12 +48,12 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(result["source_commit"], "a" * 40)
         self.assertEqual(result["architecture"], "x86_64")
         self.assertEqual(result["platform"], "windows")
-        self.assertEqual(len(result["sha256"]), 11)
+        self.assertEqual(len(result["sha256"]), 12)
         with zipfile.ZipFile(archive) as z:
             self.assertIsNone(z.testzip())
 
     def test_missing_library_is_rejected(self):
-        (self.release / "toastlink_ffi.dll").unlink()
+        (self.release / "toastram_connect.dll").unlink()
         with self.assertRaisesRegex(ValueError, "missing or empty"):
             pkg.build(self.root, self.release, self.out)
 
@@ -68,7 +68,7 @@ class PackageTests(unittest.TestCase):
         archive = pkg.build(self.root, self.release, self.out)
         with zipfile.ZipFile(archive) as z:
             data = {name: z.read(name) for name in z.namelist()}
-        data["lib/toastlink_ffi.dll"] = b"wrong"
+        data["lib/toastram_connect.dll"] = b"wrong"
         with zipfile.ZipFile(archive, "w") as z:
             for name, contents in data.items():
                 z.writestr(name, contents)

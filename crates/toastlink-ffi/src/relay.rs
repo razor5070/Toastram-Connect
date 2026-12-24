@@ -1,6 +1,8 @@
-//! Relay ABI v1 (docs/RELAY-ABI-v1.md): the account-published inference
-//! relay. Handles share the account ABI's table: results are copied and
-//! every handle released with toast_account_v2_copy / _release.
+//! The relay area (include/toast_relay.h): the account-published inference
+//! relay. Handles share the one table: results are copied with toastCopy
+//! and every handle released with toastRelease. Call results are camelCase;
+//! chat requests and stream events are provider format and pass untouched.
+#![allow(non_snake_case)]
 use crate::account::{boundary, input, insert, remember, Object, State, OBJECTS};
 use serde::Deserialize;
 use serde_json::Value;
@@ -9,10 +11,10 @@ use std::time::Duration;
 use toastlink_core::account::Error;
 use toastlink_core::relay::{Next, Relay};
 
-/// No event arrived within the wait; call next again.
-pub const TOAST_RELAY_WAIT: i32 = 18;
-/// The stream has ended; its terminal event was already returned.
-pub const TOAST_RELAY_END: i32 = 19;
+/// No event arrived within the wait; call next again (TOAST_WAIT).
+pub const TOAST_WAIT: i32 = 18;
+/// The stream has ended; its terminal event was already returned (TOAST_END).
+pub const TOAST_END: i32 = 19;
 const MAX_WAIT_MS: u32 = 60_000;
 const MAX_CHAT: usize = 64 * 1024 * 1024;
 
@@ -37,7 +39,7 @@ fn bytes(value: &Value) -> Result<Vec<u8>, Error> {
 /// Find the account's published inference relay. 12: none published, or
 /// this device has no `inference` scope.
 #[no_mangle]
-pub unsafe extern "C" fn toast_relay_v1_open(account_handle: u64, out: *mut u64) -> i32 {
+pub unsafe extern "C" fn toastRelayOpen(account_handle: u64, out: *mut u64) -> i32 {
     if out.is_null() {
         return 3;
     }
@@ -70,7 +72,7 @@ enum Op {
 
 /// `{"op":"endpoint"}`, `{"op":"models"}` or `{"op":"model","model":name}`.
 #[no_mangle]
-pub unsafe extern "C" fn toast_relay_v1_call(
+pub unsafe extern "C" fn toastRelayCall(
     handle: u64,
     data: *const u8,
     len: usize,
@@ -84,8 +86,10 @@ pub unsafe extern "C" fn toast_relay_v1_call(
     }
     toastlink_core::account::clear_last_failure();
     let code = boundary(|| {
-        let op: Op =
+        let raw: Value =
             serde_json::from_slice(unsafe { input(data, len)? }).map_err(|_| Error::Protocol)?;
+        let op: Op =
+            serde_json::from_value(crate::keys::request(raw)?).map_err(|_| Error::Protocol)?;
         let (relay, state) = relay(handle)?;
         let result = match op {
             Op::Endpoint => {
@@ -103,7 +107,7 @@ pub unsafe extern "C" fn toast_relay_v1_call(
             }
         };
         unsafe {
-            *out = insert(Object::Bytes(bytes(&result)?))?;
+            *out = insert(Object::Bytes(bytes(&crate::keys::result(result))?))?;
         }
         Ok(())
     });
@@ -112,9 +116,9 @@ pub unsafe extern "C" fn toast_relay_v1_call(
 }
 
 /// Start a streamed chat with a core request (no `toastram` block). Returns
-/// at once with a stream handle; read it with toast_relay_v1_next.
+/// at once with a stream handle; read it with toastRelayNext.
 #[no_mangle]
-pub unsafe extern "C" fn toast_relay_v1_chat(
+pub unsafe extern "C" fn toastRelayChat(
     handle: u64,
     data: *const u8,
     len: usize,
@@ -152,10 +156,11 @@ pub unsafe extern "C" fn toast_relay_v1_chat(
     code
 }
 
-/// Wait up to `wait_ms` (at most 60000) for the next event. 0 with an
-/// event handle; 18 when none arrived yet; 19 after the terminal event.
+/// Wait up to `waitMs` (at most 60000) for the next event. 0 with an
+/// event handle; TOAST_WAIT when none arrived yet; TOAST_END after the
+/// terminal event.
 #[no_mangle]
-pub unsafe extern "C" fn toast_relay_v1_next(stream: u64, wait_ms: u32, out: *mut u64) -> i32 {
+pub unsafe extern "C" fn toastRelayNext(stream: u64, waitMs: u32, out: *mut u64) -> i32 {
     if out.is_null() {
         return 3;
     }
@@ -164,7 +169,7 @@ pub unsafe extern "C" fn toast_relay_v1_next(stream: u64, wait_ms: u32, out: *mu
     }
     let mut status = 0;
     let code = boundary(|| {
-        if wait_ms > MAX_WAIT_MS {
+        if waitMs > MAX_WAIT_MS {
             return Err(Error::Protocol);
         }
         let stream = match OBJECTS.lock().map_err(|_| Error::Storage)?.get(&stream) {
@@ -173,12 +178,12 @@ pub unsafe extern "C" fn toast_relay_v1_next(stream: u64, wait_ms: u32, out: *mu
         };
         // One reader at a time; a second concurrent reader is refused.
         let mut guard = stream.try_lock().map_err(|_| Error::Protocol)?;
-        match guard.next(Duration::from_millis(u64::from(wait_ms)))? {
+        match guard.next(Duration::from_millis(u64::from(waitMs)))? {
             Next::Event(event) => unsafe {
                 *out = insert(Object::Bytes(bytes(&event)?))?;
             },
-            Next::Timeout => status = TOAST_RELAY_WAIT,
-            Next::End => status = TOAST_RELAY_END,
+            Next::Timeout => status = TOAST_WAIT,
+            Next::End => status = TOAST_END,
         }
         Ok(())
     });
@@ -192,7 +197,7 @@ pub unsafe extern "C" fn toast_relay_v1_next(stream: u64, wait_ms: u32, out: *mu
 /// Cancel from any thread: the connection closes at once and the next
 /// event is `done` with `finish: cancelled`. Repeating it is harmless.
 #[no_mangle]
-pub extern "C" fn toast_relay_v1_cancel(stream: u64) -> i32 {
+pub extern "C" fn toastRelayCancel(stream: u64) -> i32 {
     boundary(
         || match OBJECTS.lock().map_err(|_| Error::Storage)?.get(&stream) {
             Some(Object::Stream(_, canceller)) => {

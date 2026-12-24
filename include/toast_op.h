@@ -13,21 +13,19 @@
  * toastOpRead and every status from toastOpStatus is a result handle: copy
  * it out with toastCopy (capacity 0 asks for the size), then release it.
  * Release every handle exactly once with toastRelease. Releasing an open
- * operation cancels it. Account handles come from toast_account_v2_open and
+ * operation cancels it. Account handles come from toastAccountOpen and
  * share the same table; toastCopy and toastRelease (toast.h) work on all
  * of them.
  *
  * Thread safety: every function is thread-safe. One reader and one writer
- * per operation at a time (a second concurrent one gets 3); toastOpCancel
+ * per operation at a time (a second concurrent one gets TOAST_MISUSE);
+ * toastOpCancel
  * and toastRelease may be called from any thread at any time.
  *
- * Discovery: toast_account_v2_call with {"op":"capabilities"} (GET
+ * Discovery: toastAccountCall with {"op":"capabilities"} (GET
  * /capabilities) or {"op":"services"} (POST /services), answered in
  * camelCase. Operations read discovery themselves; these are for showing
  * what exists.
- *
- * Names are provisional until the SDK reset's rename table (contract
- * section 12, step 3); signatures and values are not.
  *
  * Values are append-only (section 9.7). Expect ones you do not know: an
  * unknown return code is a general failure, an unknown piece kind is a
@@ -41,10 +39,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-/* Return codes beyond the account ABI's (0 ok, 3 protocol or misuse, ...). */
-#define TOAST_OP_WAIT 18 /* nothing within waitMs; call again           */
-#define TOAST_OP_END 19  /* this direction has already ended            */
 
 /* toastOpWrite flags. Other bits are ignored. */
 #define TOAST_OP_WRITE_MESSAGE 1u /* the data is one whole message      */
@@ -63,29 +57,31 @@ extern "C" {
  *    "options":{}}
  * "version" and "schemaRevision" default to the newest the server offers;
  * "transport" is set by the SDK. Returns at once: discovery, connecting and
- * refusals all arrive through toastOpStatus. 9: sign in first. */
+ * refusals all arrive through toastOpStatus. TOAST_LOGIN_REQUIRED: sign in
+ * first. */
 int32_t toastOpBegin(uint64_t account, const uint8_t *meta, size_t metaSize,
                      uint64_t *op);
 
 /* Write input. Bytes may be accepted in part (*accepted says how many); a
  * message (flag TOAST_OP_WRITE_MESSAGE) is accepted whole or not at all.
- * TOAST_OP_WAIT: the buffer stayed full for waitMs. TOAST_OP_END: the input
- * has ended or the operation is over (read its status). 3: more than a
+ * TOAST_WAIT: the buffer stayed full for waitMs. TOAST_END: the input
+ * has ended or the operation is over (read its status). TOAST_MISUSE: more
+ * than a
  * declared length, a message over the SDK's 128 MiB cap, or a second
  * concurrent writer. Writing bytes to a message side (or the reverse) ends
  * the operation with status error "protocol". */
 int32_t toastOpWrite(uint64_t op, const uint8_t *data, size_t dataSize,
                      uint32_t flags, uint32_t waitMs, size_t *accepted);
 
-/* End the input. 3: a declared length was not written in full. */
+/* End the input. TOAST_MISUSE: a declared length was not written in full. */
 int32_t toastOpFinishInput(uint64_t op);
 
-/* The next output piece and its kind. TOAST_OP_END once the output has
+/* The next output piece and its kind. TOAST_END once the output has
  * ended and every piece was read; then read the status. */
 int32_t toastOpRead(uint64_t op, uint32_t waitMs, uint64_t *piece,
                     uint32_t *kind);
 
-/* The terminal status JSON, or TOAST_OP_WAIT until it is known:
+/* The terminal status JSON, or TOAST_WAIT until it is known:
  *   {"status":"ok","result":{...}}
  *   {"status":"error","error":"too_large","httpStatus":413}
  *   {"status":"error","error":"conflict","reason":"revision_conflict"}

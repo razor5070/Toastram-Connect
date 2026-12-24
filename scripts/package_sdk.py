@@ -20,13 +20,13 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = "toastram-connect"
 REGISTRY = "https://git.raznet.online"
 OWNER = "razor5070"
-HEADERS = ("toast.h", "toast_account_v2.h", "toast_relay_v1.h", "toast_op.h", "toastlink.hpp")
+HEADERS = ("toast.h", "toast_account.h", "toast_relay.h", "toast_op.h", "toastram.h", "toastram.hpp")
 # The machine-readable function schema (contract V2, section 9.4).
 SCHEMA = "schema/function-schema.json"
 LIBRARIES = {
-    "windows": ("toastlink_ffi.dll", "toastlink_ffi.dll.lib"),
-    "linux": ("libtoastlink_ffi.so",),
-    "macos": ("libtoastlink_ffi.dylib",),
+    "windows": ("toastram_connect.dll", "toastram_connect.dll.lib"),
+    "linux": ("libtoastram_connect.so",),
+    "macos": ("libtoastram_connect.dylib",),
 }
 ARCHES = {"amd64": "x86_64", "x86_64": "x86_64", "arm64": "aarch64", "aarch64": "aarch64"}
 

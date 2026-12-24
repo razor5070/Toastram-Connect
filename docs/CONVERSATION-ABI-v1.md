@@ -1,44 +1,75 @@
-# Conversation ABI extension V1
+# Conversations
 
-Additive to account ABI v2. Existing symbols, legacy authorize payload, error numbers and legacy request limit preserved. New error 15 = quota exhausted, 10 = conflict, 7 = denied, 6 = throttled, 9 = login required. New scoped enrollment via {"op":"authorize_scoped","device_name":"Sona Desktop","scopes":["profile","persona","memory","conversation.read","conversation.write","conversation.generate"]}; add conversation.delete only on explicit user request. Legacy authorize stays legacy. Browser may approve a subset. SDK validates dependencies, returned subset, and refresh scope identity. Legacy stored credentials without scope are treated as legacy; existing nonlegacy credentials without recorded scope need re-enrollment. Scope is persisted with OS credential. No silent upgrade.
+Part of [the account area](ACCOUNT.md). Errors: 15 quota exhausted, 10
+conflict, 7 denied, 6 slow down, 9 login required (`toast.h`).
 
-Call toast_account_v2_call with {"op":"conversation","action":"changes","args":{"after":0,"limit":100}}. Result is server result field unwrapped, including explicit null. Operation names:
-- list: /; args: persona_id view after_id limit
-- get: /get; args: conversation_id
-- messages: /messages; args: conversation_id after limit
-- active_path: /active-path; args: conversation_id expected_revision before limit
-- changes: /changes; args: after limit
-- selection: /selection; args: persona_id latest
-- storage: /storage; args: (none)
-- generation_status: /generation/status; args: conversation_id
-- generation_draft: /generation/draft; args: conversation_id generation_id
-- tool_record: /tool/record; args: conversation_id execution_id
-- create: /create; args: operation_id conversation_id persona_id title
-- append: /append; args: operation_id conversation_id message_id turn_id parent_id expected_revision content fork
-- rename: /rename; args: operation_id conversation_id expected_revision title
-- transition: /transition; args: operation_id conversation_id expected_revision action
-- purge: /purge; args: operation_id conversation_id expected_revision confirm
-- select: /select; args: operation_id conversation_id
-- select_path: /select-path; args: operation_id conversation_id expected_revision head_id
-- generation_start: /generation/start; args: operation_id conversation_id generation_id expected_revision force
-- generation_heartbeat: /generation/heartbeat; args: conversation_id generation_id fence
-- generation_checkpoint: /generation/checkpoint; args: operation_id conversation_id generation_id fence version content
-- generation_complete: /generation/complete; args: operation_id conversation_id generation_id fence message_id content
-- generation_handover: /generation/handover; args: conversation_id generation_id fence
-- generation_release: /generation/release; args: conversation_id generation_id fence handover
-- tool_claim: /tool/claim; args: operation_id conversation_id generation_id fence execution_id call
-- tool_confirm: /tool/confirm; args: operation_id conversation_id generation_id fence execution_id result
-- tool_review: /tool/review; args: operation_id conversation_id generation_id fence execution_id acknowledge
-- offline_import: /offline/import; args: operation_id account_id device_id persona_id destination_id title messages source_id base_revision base_head
+Enrollment: `{"op":"authorizeScoped","deviceName":"Sona Desktop","scopes":["profile","persona","memory","conversation.read","conversation.write","conversation.generate"]}`;
+add `conversation.delete` only on explicit user request. The browser may
+approve a subset. The SDK validates dependencies, the returned subset and the
+refresh scope identity. Scope is persisted with the OS credential. No silent
+upgrade.
 
-No generic URLs. Same trusted HTTPS origin, no redirects or automatic retries. Caller creates stable UUIDs and retains exact request until receipt. Content pages max 4. Conversation request/response limit 9 MiB, FFI wrapper allows 4096 additional bytes; other operations unchanged. Normal conversation calls serialize on account session lock; keep inference on separate worker, schedule heartbeats independently, avoid long concurrent mutations on same session. Tool claim must return explicit dispatch bool and matching execution ID; never dispatch a restored record or a retry receipt. Caller must validate leases and user authorization before external effects. All other results remain JSON; typed per-operation response validation is deferred.
+Call `toastAccountCall` with
+`{"op":"conversation","action":"changes","args":{"after":0,"limit":100}}`.
+The result is the server's result field unwrapped, including an explicit
+null. The action and the keys of `args` are camelCase; message `content`,
+tool `call` and `result`, `messages` and generic `payload` values are
+application data and pass untouched. Actions and their args:
 
-toast_account_v2_conversation_events(client, after, result) is a new blocking symbol. Run on separate worker. Session lock only held while creating authenticated request, not during network wait. Returns {"cursor":N} or {"cursor":null}. Hint is never an applied cursor. Fetch changes after last durable applied cursor, persist only after local application; reconnect with applied cursor. On stream timeout/error use polling every 10s. No autonomous thread, cancellation, local cache, outbox or replay. If session changes while SSE in flight, caller must discard stale hint using local identity/session epoch. Server one-stream-per-device enforced. No live TLS test yet. Run cargo test --workspace --locked and cargo build -p toastlink-ffi --locked; existing C++ consumers retain ABI.
+- list: personaId view afterId limit
+- get: conversationId
+- messages: conversationId after limit
+- activePath: conversationId expectedRevision before limit
+- changes: after limit
+- selection: personaId latest
+- storage: (none)
+- generationStatus: conversationId
+- generationDraft: conversationId generationId
+- toolRecord: conversationId executionId
+- create: operationId conversationId personaId title
+- append: operationId conversationId messageId turnId parentId expectedRevision content fork
+- rename: operationId conversationId expectedRevision title
+- transition: operationId conversationId expectedRevision action
+- purge: operationId conversationId expectedRevision confirm
+- select: operationId conversationId
+- selectPath: operationId conversationId expectedRevision headId
+- generationStart: operationId conversationId generationId expectedRevision force
+- generationHeartbeat: conversationId generationId fence
+- generationCheckpoint: operationId conversationId generationId fence version content
+- generationComplete: operationId conversationId generationId fence messageId content
+- generationHandover: conversationId generationId fence
+- generationRelease: conversationId generationId fence handover
+- toolClaim: operationId conversationId generationId fence executionId call
+- toolConfirm: operationId conversationId generationId fence executionId result
+- toolReview: operationId conversationId generationId fence executionId acknowledge
+- offlineImport: operationId accountId deviceId personaId destinationId title messages sourceId baseRevision baseHead
 
+Same trusted HTTPS origin, no redirects or automatic retries. The caller
+creates stable UUIDs and retains the exact request until its receipt.
+Content pages hold at most 4. The conversation request and response limit is
+9 MiB (the call allows 4096 additional bytes); other ops are unchanged.
+Normal conversation calls serialize on the account session lock: keep
+inference on a separate worker, schedule heartbeats independently and avoid
+long concurrent mutations on the same session. A tool claim returns an
+explicit dispatch boolean and the matching execution id; never dispatch a
+restored record or a retry receipt. The caller validates leases and user
+authorization before external effects.
 
-Generic V1 adds 19 explicitly allowlisted actions through this same JSON ABI;
-see [generic payload SDK V1](GENERIC_PAYLOADS_SDK_V1.md). `generation_checkpoint`
-remains a running-answer draft; `checkpoint_create` is a separate durable-context
-sidecar. Call `generic_capabilities` explicitly after login/refresh before using
-optional generic routes. No automatic discovery, scope upgrade, retry or legacy
-fallback for rich writes. Generic feeds have an independent applied cursor.
+`toastConversationEvents(account, after, &result)` blocks: run it on a
+separate worker. The session lock is held only while the authenticated
+request is created, not during the network wait. It returns `{"cursor":N}`
+or `{"cursor":null}`. The hint is never an applied cursor: fetch changes
+after the last durably applied cursor, persist only after local application,
+and reconnect with the applied cursor. On a stream timeout or error, poll
+every 10 s. No autonomous thread, cancellation, local cache, outbox or
+replay. If the session changes while the wait is in flight, discard the
+stale hint using local identity or a session epoch. The server allows one
+stream per device.
+
+Generic V1 adds 19 explicitly allowlisted actions through the same call; see
+[generic payloads](GENERIC_PAYLOADS_SDK_V1.md). `generationCheckpoint` remains
+a running-answer draft; `checkpointCreate` is a separate durable-context
+sidecar. Call `genericCapabilities` explicitly after login or refresh before
+using optional generic routes. No automatic discovery, scope upgrade, retry
+or fallback for rich writes. Generic feeds have an independent applied
+cursor.

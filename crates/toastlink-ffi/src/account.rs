@@ -1,4 +1,6 @@
-//! Account ABI v2. All handles are checked integer IDs, including result handles.
+//! The account area (include/toast_account.h). All handles are checked
+//! integer IDs, including result handles.
+#![allow(non_snake_case)]
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -71,7 +73,7 @@ fn serialize_result(result: &Value, visual: bool) -> Result<Vec<u8>, Error> {
         return serde_json::to_vec(result).map_err(|_| Error::Protocol);
     }
     let size = result
-        .get("data_base64")
+        .get("dataBase64")
         .and_then(Value::as_str)
         .ok_or(Error::Protocol)?
         .len();
@@ -102,7 +104,7 @@ pub(crate) fn remember(handle: u64, code: i32) {
             None => (Value::Null, Value::Null),
         };
         if let Ok(bytes) =
-            serde_json::to_vec(&json!({"code": code, "http_status": status, "error": server}))
+            serde_json::to_vec(&json!({"code": code, "httpStatus": status, "error": server}))
         {
             errors.insert(handle, bytes);
         }
@@ -126,11 +128,20 @@ struct Open {
     ca_pem: Option<String>,
     /// Lower the SDK's 128 MiB in-memory cap for one V2 bounded value or
     /// message (contract section 9.5). Never raises it.
-    #[serde(rename = "maxValueBytes")]
     max_value_bytes: Option<u64>,
 }
+/// Open options, `{"origin","caPem","maxValueBytes"}` (camelCase).
+///
+/// # Safety
+/// `data` must point to `len` readable bytes, as for every input (`input`).
+unsafe fn open_options(data: *const u8, len: usize) -> Result<Open, Error> {
+    // SAFETY: the caller guarantees `data` and `len` (see above).
+    let bytes = unsafe { input(data, len)? };
+    let raw: Value = serde_json::from_slice(bytes).map_err(|_| Error::Protocol)?;
+    serde_json::from_value(crate::keys::request(raw)?).map_err(|_| Error::Protocol)
+}
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_open(data: *const u8, len: usize, out: *mut u64) -> i32 {
+pub unsafe extern "C" fn toastAccountOpen(data: *const u8, len: usize, out: *mut u64) -> i32 {
     if out.is_null() {
         return 3;
     }
@@ -138,8 +149,8 @@ pub unsafe extern "C" fn toast_account_v2_open(data: *const u8, len: usize, out:
         *out = 0;
     }
     boundary(|| {
-        let arg: Open =
-            serde_json::from_slice(unsafe { input(data, len)? }).map_err(|_| Error::Protocol)?;
+        // SAFETY: the C caller passes `len` readable bytes at `data`.
+        let arg = unsafe { open_options(data, len)? };
         let mut client =
             AccountClient::discover(&arg.origin, arg.ca_pem.as_deref().map(str::as_bytes))?;
         if let Some(max) = arg.max_value_bytes {
@@ -188,20 +199,6 @@ enum Op {
     // Contract V2 discovery (SHARED_PLUGIN_CONTRACT_V2_TRANSPORT.md, section 3).
     Capabilities {},
     Services {},
-    // Generic plugin services (ToastRAM SHARED_PLUGIN_CONTRACT_DRAFT.md).
-    ServiceDiscovery {},
-    ServiceCall {
-        service: String,
-        operation: String,
-        version: u32,
-        persona_id: Option<Uuid>,
-        args: serde_json::Map<String, Value>,
-        operation_id: Option<Uuid>,
-    },
-    ServiceEvents {
-        cursor: Option<String>,
-        wait_ms: u64,
-    },
     Persona {
         persona_id: Uuid,
     },
@@ -743,7 +740,7 @@ impl State {
     }
 }
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_call(
+pub unsafe extern "C" fn toastAccountCall(
     handle: u64,
     data: *const u8,
     len: usize,
@@ -764,7 +761,8 @@ pub unsafe extern "C" fn toast_account_v2_call(
         let raw = unsafe { std::slice::from_raw_parts(data, len) };
         let strict = toastlink_core::payload::parse_json_strict(raw, 9 * 1024 * 1024 + 4096)
             .map_err(|_| Error::Protocol)?;
-        let op: Op = serde_json::from_value(strict).map_err(|_| Error::Protocol)?;
+        let wire = crate::keys::account_request(strict)?;
+        let op: Op = serde_json::from_value(wire).map_err(|_| Error::Protocol)?;
         if len > 1_048_576 && !matches!(&op, Op::Conversation { .. }) {
             return Err(Error::Protocol);
         }
@@ -820,47 +818,13 @@ pub unsafe extern "C" fn toast_account_v2_call(
                 };
                 request.wait()?
             }
-            // Built under the lock, sent without it: an events long-poll must
-            // not block other calls on the same account handle.
-            Op::ServiceDiscovery {} | Op::ServiceCall { .. } | Op::ServiceEvents { .. } => {
-                let request = {
-                    let mut state = client.lock().map_err(|_| Error::Storage)?;
-                    let session = state.session.as_mut().ok_or(Error::LoginRequired)?;
-                    match op {
-                        Op::ServiceDiscovery {} => session.service_discovery_request()?,
-                        Op::ServiceCall {
-                            service,
-                            operation,
-                            version,
-                            persona_id,
-                            args,
-                            operation_id,
-                        } => session.service_call_request(
-                            &service,
-                            &operation,
-                            version,
-                            persona_id,
-                            args,
-                            operation_id,
-                        )?,
-                        Op::ServiceEvents { cursor, wait_ms } => {
-                            session.service_events_request(cursor, wait_ms)?
-                        }
-                        _ => return Err(Error::Protocol),
-                    }
-                };
-                let response = request.wait();
-                let mut state = client.lock().map_err(|_| Error::Storage)?;
-                state
-                    .session
-                    .as_mut()
-                    .ok_or(Error::LoginRequired)?
-                    .finish_service(response)?
-            }
             other => client.lock().map_err(|_| Error::Storage)?.execute(other)?,
         };
         unsafe {
-            *out = insert(Object::Bytes(serialize_result(&result, visual_result)?))?;
+            *out = insert(Object::Bytes(serialize_result(
+                &crate::keys::result(result),
+                visual_result,
+            )?))?;
         }
         Ok(())
     });
@@ -868,9 +832,9 @@ pub unsafe extern "C" fn toast_account_v2_call(
     code
 }
 /// Detail of this thread's last failed call on `handle`:
-/// `{"code","http_status","error"}`, or null after a success.
+/// `{"code","httpStatus","error"}`, or null after a success.
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_last_error(handle: u64, out: *mut u64) -> i32 {
+pub unsafe extern "C" fn toastLastError(handle: u64, out: *mut u64) -> i32 {
     if out.is_null() {
         return 3;
     }
@@ -895,11 +859,7 @@ pub unsafe extern "C" fn toast_account_v2_last_error(handle: u64, out: *mut u64)
 }
 /// Long-poll one finite SSE notification without holding the account session lock.
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_conversation_events(
-    handle: u64,
-    after: u64,
-    out: *mut u64,
-) -> i32 {
+pub unsafe extern "C" fn toastConversationEvents(handle: u64, after: u64, out: *mut u64) -> i32 {
     if out.is_null() {
         return 3;
     }
@@ -922,19 +882,14 @@ pub unsafe extern "C" fn toast_account_v2_conversation_events(
         let result = request.wait()?;
         unsafe {
             *out = insert(Object::Bytes(
-                serde_json::to_vec(&result).map_err(|_| Error::Protocol)?,
+                serde_json::to_vec(&crate::keys::result(json!(result)))
+                    .map_err(|_| Error::Protocol)?,
             ))?;
         }
         Ok(())
     })
 }
-#[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_copy(
-    handle: u64,
-    dst: *mut u8,
-    cap: usize,
-    len: *mut usize,
-) -> i32 {
+pub(crate) unsafe fn copy(handle: u64, dst: *mut u8, cap: usize, len: *mut usize) -> i32 {
     if len.is_null() {
         return 3;
     }
@@ -961,8 +916,7 @@ pub unsafe extern "C" fn toast_account_v2_copy(
         Ok(())
     })
 }
-#[no_mangle]
-pub extern "C" fn toast_account_v2_release(handle: u64) -> i32 {
+pub(crate) fn release(handle: u64) -> i32 {
     LAST_ERRORS.with(|errors| errors.borrow_mut().remove(&handle));
     boundary(|| {
         let removed = OBJECTS
@@ -979,10 +933,10 @@ pub extern "C" fn toast_account_v2_release(handle: u64) -> i32 {
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn toast_account_v2_forget_local(data: *const u8, len: usize) -> i32 {
+pub unsafe extern "C" fn toastAccountForgetLocal(data: *const u8, len: usize) -> i32 {
     boundary(|| {
-        let arg: Open =
-            serde_json::from_slice(unsafe { input(data, len)? }).map_err(|_| Error::Protocol)?;
+        // SAFETY: the C caller passes `len` readable bytes at `data`.
+        let arg = unsafe { open_options(data, len)? };
         AccountClient::forget_offline(&arg.origin, arg.ca_pem.as_deref().map(str::as_bytes))
     })
 }
@@ -1223,10 +1177,7 @@ mod tests {
         remember(7001, 3);
         remember(7002, 12);
         let local: Value = serde_json::from_slice(&stored(7001).unwrap()).unwrap();
-        assert_eq!(
-            local,
-            json!({"code": 3, "http_status": null, "error": null})
-        );
+        assert_eq!(local, json!({"code": 3, "httpStatus": null, "error": null}));
         assert!(
             std::thread::spawn(move || LAST_ERRORS.with(|e| e.borrow().get(&7001).is_none()))
                 .join()
@@ -1238,12 +1189,9 @@ mod tests {
         // Only client handles have details.
         let bytes = insert(Object::Bytes(vec![1])).unwrap();
         let mut out = 0;
-        assert_eq!(unsafe { toast_account_v2_last_error(bytes, &mut out) }, 3);
-        assert_eq!(
-            unsafe { toast_account_v2_last_error(bytes, std::ptr::null_mut()) },
-            3
-        );
-        assert_eq!(toast_account_v2_release(bytes), 0);
+        assert_eq!(unsafe { toastLastError(bytes, &mut out) }, 3);
+        assert_eq!(unsafe { toastLastError(bytes, std::ptr::null_mut()) }, 3);
+        assert_eq!(release(bytes), 0);
     }
     #[test]
     fn prepare_preserves_legacy_requests_and_accepts_hybrid_mode() {
@@ -1341,33 +1289,24 @@ mod tests {
     fn bounded_inputs_and_owned_result_lifetime() {
         let mut out = 17;
         assert_eq!(
-            unsafe { toast_account_v2_open(std::ptr::null(), 0, &mut out) },
+            unsafe { toastAccountOpen(std::ptr::null(), 0, &mut out) },
             3
         );
         assert_eq!(out, 0);
         let invalid = [0xff];
         assert_eq!(
-            unsafe { toast_account_v2_open(invalid.as_ptr(), invalid.len(), &mut out) },
+            unsafe { toastAccountOpen(invalid.as_ptr(), invalid.len(), &mut out) },
             3
         );
         let handle = insert(Object::Bytes(b"ok".to_vec())).unwrap();
         let mut len = 0;
         let mut buf = [0; 2];
-        assert_eq!(
-            unsafe { toast_account_v2_copy(handle, buf.as_mut_ptr(), 1, &mut len) },
-            3
-        );
+        assert_eq!(unsafe { copy(handle, buf.as_mut_ptr(), 1, &mut len) }, 3);
         assert_eq!(len, 2);
-        assert_eq!(
-            unsafe { toast_account_v2_copy(handle, buf.as_mut_ptr(), 2, &mut len) },
-            0
-        );
+        assert_eq!(unsafe { copy(handle, buf.as_mut_ptr(), 2, &mut len) }, 0);
         assert_eq!(&buf, b"ok");
-        assert_eq!(toast_account_v2_release(handle), 0);
-        assert_eq!(
-            unsafe { toast_account_v2_copy(handle, buf.as_mut_ptr(), 2, &mut len) },
-            3
-        );
+        assert_eq!(release(handle), 0);
+        assert_eq!(unsafe { copy(handle, buf.as_mut_ptr(), 2, &mut len) }, 3);
         assert_eq!(len, 0);
     }
 }

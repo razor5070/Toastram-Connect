@@ -1,11 +1,14 @@
 [package]
 name = "toastlink-ffi"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 description = "Opaque C ABI for ToastRAM Connect"
 
 [lib]
+# The shipped library file: toastram_connect.dll / libtoastram_connect.so /
+# libtoastram_connect.dylib (rename table D6).
+name = "toastram_connect"
 crate-type = ["rlib", "cdylib", "staticlib"]
 
 [lints]

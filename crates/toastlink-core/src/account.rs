@@ -14,11 +14,10 @@ mod announcements;
 mod generic;
 pub use announcements::{AnnouncementRequest, AnnouncementResponse};
 pub use generic::{GenericDiscovery, GenericLimits};
-#[path = "services.rs"]
-mod services;
-pub use services::{ServiceRequest, ServiceResponse};
 #[path = "operation.rs"]
 pub mod operation;
+#[path = "services.rs"]
+mod services;
 
 pub const HOSTED_ORIGIN: &str = "https://accounts.raznet.online";
 const GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
