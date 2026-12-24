@@ -1185,13 +1185,22 @@ async fn post(
             }
         })
     };
+    // Section 4.1: Content-Length when the input is bounded and its size is
+    // known. With no input that is the whole body, META then END, up front.
+    let body = if declared.input_none {
+        let mut fixed = frames::encode(frames::META, 0, &meta);
+        fixed.extend(frames::encode(frames::END, 0, b""));
+        reqwest::Body::from(fixed)
+    } else {
+        reqwest::Body::wrap_stream(body)
+    };
     let request = target
         .http
         .post(format!("{}{path}", target.base))
         .bearer_auth(&*target.access)
         .header(reqwest::header::CONTENT_TYPE, MEDIA_TYPE)
         .header(reqwest::header::ACCEPT, MEDIA_TYPE)
-        .body(reqwest::Body::wrap_stream(body));
+        .body(body);
     let response = tokio::select! {
         response = request.send() => response,
         _ = cancel.changed() => return local("cancelled", None),
